@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openblaze-cli` with `scan` and `inspect` commands, filters, and JSON output.
 - `openblaze-gui` desktop shell with device discovery, connection controls, GATT profile view, and event log.
 - GitHub Actions workflow that checks formatting, lint, and tests on Windows and Linux.
+- Confirmed GATT profile for the Zeblaze GTR 3 Pro documented in `docs/PROTOCOL.md`.
 
 ### Fixed
 
