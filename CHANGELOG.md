@@ -12,3 +12,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial repository configuration and documentation.
 - Cargo workspace and `openblaze-core` with device models, FitCloudPro frame codec, BLE transport trait, mock transport, and a `btleplug` adapter.
 - `openblaze-cli` with `scan` and `inspect` commands, filters, and JSON output.
+- `openblaze-gui` desktop shell with device discovery, connection controls, GATT profile view, and event log.

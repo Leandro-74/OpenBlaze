@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/openblaze-core", "crates/openblaze-cli"]
+members = [
+    "crates/openblaze-core",
+    "crates/openblaze-cli",
+    "crates/openblaze-gui",
+]
 resolver = "2"
 
 [workspace.package]

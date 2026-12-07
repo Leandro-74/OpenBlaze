@@ -52,7 +52,6 @@ Methods return boxed futures so the trait stays object safe and can be used as a
 
 `btleplug` provides the platform implementation in `BtleplugTransport`. On Windows it uses WinRT; on Linux it uses BlueZ through D-Bus. Platform differences stay inside this adapter. The adapter is compiled only with the `ble` feature, which is enabled by default. Building with `--no-default-features` keeps the models, protocol, and mock transport available without any platform BLE dependency.
 
-
 ## Data flow
 
 1. A front end creates a transport.
@@ -60,6 +59,10 @@ Methods return boxed futures so the trait stays object safe and can be used as a
 3. The user selects a device; `connect` finds it by identifier and starts a connection.
 4. `gatt_profile` discovers services and maps every characteristic and descriptor into core models.
 5. The front end prints, exports, or displays the profile.
+
+## Front ends
+
+`openblaze-cli` maps `scan` and `inspect` to transport calls and renders text or JSON. `openblaze-gui` keeps the same operations in an Elm-style state machine: messages trigger tasks, and tasks report results back as messages. Both front ends own their rendering; `openblaze-core` only returns models.
 
 ## Invariants
 

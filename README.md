@@ -77,6 +77,12 @@ Start the desktop application:
 cargo run -p openblaze-gui
 ```
 
+### First run
+
+1. Press `Scan` and wait for nearby BLE devices.
+2. Select your watch in the list.
+3. Press `Connect` to load its GATT profile.
+
 ### Options
 
 - **scan**: discovers BLE peripherals. Use `--name` to match part of a name, `--address` to match part of an address, and `--min-rssi` to hide weak signals.
@@ -84,6 +90,7 @@ cargo run -p openblaze-gui
 - **--json**: prints the result as JSON instead of text.
 - **--timeout**: sets the scan duration in seconds.
 - **OPENBLAZE_LOG**: sets the log filter, for example `OPENBLAZE_LOG=debug`.
+- **Desktop application**: scans, connects, and shows the GATT profile in one window.
 
 ## Project structure
 

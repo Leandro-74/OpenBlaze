@@ -77,6 +77,12 @@ Iniciar o aplicativo desktop:
 cargo run -p openblaze-gui
 ```
 
+### Primeira execução
+
+1. Pressione `Scan` e aguarde os dispositivos BLE próximos.
+2. Selecione o relógio na lista.
+3. Pressione `Connect` para carregar o perfil GATT.
+
 ### Opções
 
 - **scan**: descobre periféricos BLE. Use `--name` para procurar parte de um nome, `--address` para procurar parte de um endereço e `--min-rssi` para ocultar sinais fracos.
@@ -84,6 +90,7 @@ cargo run -p openblaze-gui
 - **--json**: mostra o resultado em JSON em vez de texto.
 - **--timeout**: define a duração da busca em segundos.
 - **OPENBLAZE_LOG**: define o filtro de log, por exemplo `OPENBLAZE_LOG=debug`.
+- **Aplicativo desktop**: busca, conecta e mostra o perfil GATT em uma janela.
 
 ## Estrutura do projeto
 
