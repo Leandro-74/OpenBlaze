@@ -34,6 +34,10 @@ A pure codec for FitCloudPro frames. Encoding and decoding are deterministic and
 
 A frame has a two-byte magic, a version, a command, a sequence number, a little-endian payload length, the payload, and a one-byte additive checksum. `Frame::encode` and `Frame::decode` are the only entry points.
 
+The `protocol::gatt` module records every UUID confirmed on the reference device. `describe_service` and `describe_characteristic` map UUIDs to names, and `is_unsafe_write_characteristic` marks the OTA and DFU channels that must not be written by accident.
+
+The `protocol::airsync` module parses the WeChat pedometer value: a flag byte, a required 24-bit step count, and optional 24-bit distance and calorie fields. The `protocol::hex` module parses and formats hexadecimal input without an external hex crate and provides a printable UTF-8 preview helper.
+
 
 ### Transport
 

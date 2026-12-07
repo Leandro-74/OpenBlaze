@@ -1,9 +1,10 @@
-//! FitCloudPro frame codec.
-//!
-//! The envelope is documented in `docs/PROTOCOL.md` and is provisional until
-//! captures from a real watch confirm it. The codec has no I/O, so it can be
-//! tested and fuzzed without Bluetooth hardware.
+//! FitCloudPro frame codec and supporting protocol utilities.
 
+pub mod airsync;
 mod frame;
+pub mod gatt;
+pub mod hex;
 
+pub use airsync::{Pedometer, parse_pedometer};
 pub use frame::{Frame, HEADER_LEN, MAGIC, MAX_PAYLOAD_LEN, VERSION};
+pub use hex::{format_hex_bytes, parse_hex_bytes, printable_preview};
