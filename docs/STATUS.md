@@ -13,6 +13,8 @@ Phase 1, the walking skeleton, is implemented:
 
 The protocol envelope is provisional. No capture from a physical watch has been recorded yet, so command payloads and the real GATT UUIDs remain unknown. See [PROTOCOL.md](PROTOCOL.md).
 
+The workspace declares Rust 1.89 as the minimum supported version. This matches the highest requirement among the resolved dependencies: `uuid` 1.29.3 requires 1.89 and `iced` 0.14 requires 1.88. `cargo check --workspace --all-targets` passes with Rust 1.89.0.
+
 ## Verification by system
 
 | System | Commit | Checks | Result |

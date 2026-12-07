@@ -26,7 +26,7 @@ The code is a Rust workspace with a hardware-independent core library, a command
 
 ## Requirements
 
-- Rust 1.85 or higher, with Cargo.
+- Rust 1.89 or higher, with Cargo.
 - Windows 10 or 11, or a Linux distribution with BlueZ.
 - A Bluetooth Low Energy adapter.
 

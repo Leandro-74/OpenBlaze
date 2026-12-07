@@ -26,7 +26,7 @@ O código é um workspace Rust com uma biblioteca central independente de hardwa
 
 ## Requisitos
 
-- Rust 1.85 ou superior, com Cargo.
+- Rust 1.89 ou superior, com Cargo.
 - Windows 10 ou 11, ou uma distribuição Linux com BlueZ.
 - Um adaptador Bluetooth Low Energy.
 
