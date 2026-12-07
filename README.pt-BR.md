@@ -25,7 +25,7 @@ O código é um workspace Rust com uma biblioteca central independente de hardwa
 - Escrever dados hex com proteção contra escritas acidentais em OTA e DFU.
 - Exportar resultados em JSON.
 - Montar mensagens FitCloudPro com uma camada de protocolo pura coberta por testes unitários.
-- Explorar dispositivos em um aplicativo desktop feito com `iced`.
+- Explorar dispositivos em um aplicativo desktop feito com `iced`, com nomes GATT conhecidos e botões para ler características com leitura.
 
 ## Requisitos
 
@@ -120,7 +120,7 @@ cargo run -p openblaze-gui
 - **--json**: mostra o resultado em JSON em vez de texto.
 - **--timeout**: define a duração da busca em segundos.
 - **OPENBLAZE_LOG**: define o filtro de log, por exemplo `OPENBLAZE_LOG=debug`.
-- **Aplicativo desktop**: busca, conecta e mostra o perfil GATT em uma janela.
+- **Aplicativo desktop**: busca, conecta, mostra nomes GATT conhecidos e lê características com leitura.
 
 ## Estrutura do projeto
 

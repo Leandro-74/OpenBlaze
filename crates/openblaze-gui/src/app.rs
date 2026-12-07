@@ -1,11 +1,16 @@
 //! Desktop application state, messages, and views.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use iced::widget::{Column, button, column, container, row, scrollable, text, text_input};
 use iced::{Element, Length, Task};
-use openblaze_core::{BleTransport, BtleplugTransport, DeviceInfo, GattProfile, ScanFilter};
+use openblaze_core::protocol::gatt::{WECHAT_PEDOMETER, describe_characteristic, describe_service};
+use openblaze_core::{
+    BleTransport, BtleplugTransport, DeviceInfo, GattProfile, Pedometer, ScanFilter, Uuid,
+    format_hex_bytes, parse_pedometer, printable_preview,
+};
 
 /// Scan duration used by the application.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -60,10 +65,43 @@ pub struct OpenBlaze {
     devices: Vec<DeviceInfo>,
     selected: Option<String>,
     profile: Option<GattProfile>,
+    reads: HashMap<Uuid, ReadDisplay>,
     status: Status,
     connected: bool,
     log: Vec<String>,
     name_filter: String,
+}
+
+/// A characteristic value read from the connected device.
+#[derive(Debug, Clone)]
+struct ReadDisplay {
+    hex: String,
+    utf8: Option<String>,
+    pedometer: Option<Pedometer>,
+    error: Option<String>,
+}
+
+impl ReadDisplay {
+    fn from_bytes(characteristic: Uuid, bytes: &[u8]) -> Self {
+        let pedometer = (characteristic == WECHAT_PEDOMETER)
+            .then(|| parse_pedometer(bytes).ok())
+            .flatten();
+        Self {
+            hex: format_hex_bytes(bytes),
+            utf8: printable_preview(bytes),
+            pedometer,
+            error: None,
+        }
+    }
+
+    fn from_error(error: String) -> Self {
+        Self {
+            hex: String::new(),
+            utf8: None,
+            pedometer: None,
+            error: Some(error),
+        }
+    }
 }
 
 /// User actions and asynchronous results.
@@ -85,6 +123,15 @@ pub enum Message {
     Disconnect,
     /// Disconnection finished.
     DisconnectFinished(Result<(), String>),
+    /// Read a characteristic from the connected device.
+    ReadCharacteristic(Uuid),
+    /// A characteristic read finished.
+    ReadFinished {
+        /// Characteristic UUID.
+        characteristic: Uuid,
+        /// Raw value or error message.
+        result: Result<Vec<u8>, String>,
+    },
     /// The name filter changed.
     FilterChanged(String),
 }
@@ -146,6 +193,7 @@ impl OpenBlaze {
                 }
                 self.selected = Some(device_id);
                 self.profile = None;
+                self.reads.clear();
                 Task::none()
             }
             Message::Connect => {
@@ -177,6 +225,7 @@ impl OpenBlaze {
                 self.connected = true;
                 self.status = Status::Connected;
                 self.profile = Some(profile);
+                self.reads.clear();
                 let services = self
                     .profile
                     .as_ref()
@@ -187,6 +236,7 @@ impl OpenBlaze {
             Message::ConnectFinished(Err(error)) => {
                 self.connected = false;
                 self.profile = None;
+                self.reads.clear();
                 self.status = Status::Error(error.clone());
                 self.log(format!("Connection failed: {error}"));
                 Task::none()
@@ -213,6 +263,7 @@ impl OpenBlaze {
             Message::DisconnectFinished(Ok(())) => {
                 self.connected = false;
                 self.profile = None;
+                self.reads.clear();
                 self.status = Status::Ready;
                 self.log("Disconnected.");
                 Task::none()
@@ -220,6 +271,53 @@ impl OpenBlaze {
             Message::DisconnectFinished(Err(error)) => {
                 self.status = Status::Error(error.clone());
                 self.log(format!("Disconnect failed: {error}"));
+                Task::none()
+            }
+            Message::ReadCharacteristic(characteristic) => {
+                if !self.connected || self.status.is_busy() {
+                    self.log("Read ignored: connect to a device first.");
+                    return Task::none();
+                }
+                let Some(transport) = self.transport.clone() else {
+                    self.log("Read failed: Bluetooth is not initialized.");
+                    return Task::none();
+                };
+
+                let name = characteristic_label(characteristic);
+                self.log(format!("Reading {name} ({characteristic})..."));
+                Task::perform(
+                    async move {
+                        (
+                            characteristic,
+                            transport
+                                .read(characteristic)
+                                .await
+                                .map_err(|error| error.to_string()),
+                        )
+                    },
+                    |(characteristic, result)| Message::ReadFinished {
+                        characteristic,
+                        result,
+                    },
+                )
+            }
+            Message::ReadFinished {
+                characteristic,
+                result,
+            } => {
+                let name = characteristic_label(characteristic);
+                match result {
+                    Ok(bytes) => {
+                        let value = ReadDisplay::from_bytes(characteristic, &bytes);
+                        self.log(format!("Read {name}: {}", value.hex));
+                        self.reads.insert(characteristic, value);
+                    }
+                    Err(error) => {
+                        self.log(format!("Read failed for {name}: {error}"));
+                        self.reads
+                            .insert(characteristic, ReadDisplay::from_error(error));
+                    }
+                }
                 Task::none()
             }
             Message::FilterChanged(value) => {
@@ -281,16 +379,54 @@ impl OpenBlaze {
                 profile = profile.push(text("No GATT services reported."));
             }
             for service in &gatt.services {
-                profile = profile.push(text(format!("Service {}", service.uuid)).size(16));
+                profile = profile.push(
+                    text(format!(
+                        "Service {}  {}",
+                        service.uuid,
+                        service_label(service.uuid)
+                    ))
+                    .size(16),
+                );
                 for characteristic in &service.characteristics {
-                    profile = profile.push(text(format!(
-                        "  {}  [{}]",
-                        characteristic.uuid,
+                    let uuid = characteristic.uuid;
+                    let mut entry = Column::new().spacing(2);
+                    let mut header =
+                        row![text(format!("  {}  {}", uuid, characteristic_label(uuid)))]
+                            .spacing(8);
+                    if characteristic.properties.read {
+                        header = header.push(button("Read").on_press_maybe(
+                            (!busy && self.connected).then_some(Message::ReadCharacteristic(uuid)),
+                        ));
+                    }
+                    entry = entry.push(header);
+                    entry = entry.push(text(format!(
+                        "    properties: {}",
                         characteristic.properties.summary()
                     )));
                     for descriptor in &characteristic.descriptors {
-                        profile = profile.push(text(format!("    descriptor {}", descriptor.uuid)));
+                        entry = entry.push(text(format!("    descriptor {}", descriptor.uuid)));
                     }
+                    if let Some(read) = self.reads.get(&uuid) {
+                        if let Some(error) = &read.error {
+                            entry = entry.push(text(format!("    error: {error}")));
+                        } else {
+                            entry = entry.push(text(format!("    hex: {}", read.hex)));
+                            if let Some(utf8) = &read.utf8 {
+                                entry = entry.push(text(format!("    utf8: {utf8}")));
+                            }
+                            if let Some(pedometer) = &read.pedometer {
+                                let mut summary = format!("    steps: {}", pedometer.steps);
+                                if let Some(distance) = pedometer.distance_meters {
+                                    summary.push_str(&format!("  distance: {distance} m"));
+                                }
+                                if let Some(calories) = pedometer.calories {
+                                    summary.push_str(&format!("  calories: {calories}"));
+                                }
+                                entry = entry.push(text(summary));
+                            }
+                        }
+                    }
+                    profile = profile.push(entry);
                 }
             }
         } else {
@@ -354,6 +490,14 @@ fn scan_filter(name_filter: &str) -> ScanFilter {
     }
 }
 
+fn service_label(uuid: Uuid) -> &'static str {
+    describe_service(uuid).unwrap_or("unknown service")
+}
+
+fn characteristic_label(uuid: Uuid) -> &'static str {
+    describe_characteristic(uuid).unwrap_or("unknown characteristic")
+}
+
 fn scan_task(transport: Arc<BtleplugTransport>, filter: ScanFilter) -> Task<Message> {
     Task::perform(
         async move {
@@ -369,8 +513,10 @@ fn scan_task(transport: Arc<BtleplugTransport>, filter: ScanFilter) -> Task<Mess
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openblaze_core::{GattCharacteristic, GattProperties, GattService};
-    use uuid::Uuid;
+    use openblaze_core::GattCharacteristic;
+    use openblaze_core::GattProperties;
+    use openblaze_core::GattService;
+    use openblaze_core::protocol::gatt;
 
     fn device(id: &str, name: &str) -> DeviceInfo {
         DeviceInfo {
@@ -457,6 +603,95 @@ mod tests {
         let mut app = OpenBlaze::default();
         drop(app.update(Message::FilterChanged("gtr".to_string())));
         assert_eq!(app.name_filter, "gtr");
+    }
+
+    #[test]
+    fn known_labels_are_available() {
+        assert_eq!(
+            service_label(gatt::FITCLOUD_SERVICE),
+            "FitCloudPro command service"
+        );
+        assert_eq!(
+            characteristic_label(gatt::WECHAT_PEDOMETER),
+            "WeChat pedometer"
+        );
+        assert_eq!(
+            characteristic_label(Uuid::from_u128(0x9999)),
+            "unknown characteristic"
+        );
+    }
+
+    #[test]
+    fn successful_read_stores_value() {
+        let mut app = OpenBlaze {
+            connected: true,
+            ..OpenBlaze::default()
+        };
+        drop(app.update(Message::ReadFinished {
+            characteristic: gatt::WECHAT_PEDOMETER,
+            result: Ok(vec![0x01, 0x10, 0x27, 0x00]),
+        }));
+
+        let read = app.reads.get(&gatt::WECHAT_PEDOMETER).expect("stored read");
+        assert_eq!(read.hex, "01 10 27 00");
+        assert_eq!(
+            read.pedometer.map(|pedometer| pedometer.steps),
+            Some(10_000)
+        );
+        assert!(read.error.is_none());
+        assert!(
+            app.log
+                .last()
+                .is_some_and(|entry| entry.contains("WeChat pedometer"))
+        );
+    }
+
+    #[test]
+    fn failed_read_is_reported() {
+        let mut app = OpenBlaze {
+            connected: true,
+            ..OpenBlaze::default()
+        };
+        drop(app.update(Message::ReadFinished {
+            characteristic: gatt::FITCLOUD_META,
+            result: Err("not permitted".to_string()),
+        }));
+
+        let read = app.reads.get(&gatt::FITCLOUD_META).expect("stored error");
+        assert_eq!(read.error.as_deref(), Some("not permitted"));
+        assert!(
+            app.log
+                .last()
+                .is_some_and(|entry| entry.contains("Read failed"))
+        );
+    }
+
+    #[test]
+    fn read_without_connection_is_ignored() {
+        let mut app = OpenBlaze::default();
+        drop(app.update(Message::ReadCharacteristic(gatt::WECHAT_PEDOMETER)));
+        assert!(app.reads.is_empty());
+        assert!(
+            app.log
+                .last()
+                .is_some_and(|entry| entry.contains("connect to a device first"))
+        );
+    }
+
+    #[test]
+    fn reconnect_clears_reads() {
+        let mut app = OpenBlaze {
+            connected: true,
+            ..OpenBlaze::default()
+        };
+        drop(app.update(Message::ReadFinished {
+            characteristic: gatt::WECHAT_PEDOMETER,
+            result: Ok(vec![0x01, 0x01, 0x00, 0x00]),
+        }));
+        assert!(!app.reads.is_empty());
+
+        drop(app.update(Message::ConnectFinished(Ok(profile()))));
+        assert!(app.reads.is_empty());
     }
 
     #[test]

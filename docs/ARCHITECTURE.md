@@ -68,7 +68,7 @@ Methods return boxed futures so the trait stays object safe and can be used as a
 
 ## Front ends
 
-`openblaze-cli` maps `scan`, `inspect`, `read`, `monitor`, and `write` to transport calls and renders text or JSON. Read output includes hex, a printable UTF-8 preview, and decoded pedometer fields. The write command checks the OTA/DFU guard before contacting the transport. `openblaze-gui` keeps the same operations in an Elm-style state machine: messages trigger tasks, and tasks report results back as messages. Both front ends own their rendering; `openblaze-core` only returns models.
+`openblaze-cli` maps `scan`, `inspect`, `read`, `monitor`, and `write` to transport calls and renders text or JSON. Read output includes hex, a printable UTF-8 preview, and decoded pedometer fields. The write command checks the OTA/DFU guard before contacting the transport. `openblaze-gui` keeps the same operations in an Elm-style state machine: it shows known GATT names, lets the user read readable characteristics, and reports task results through messages. Both front ends own their rendering; `openblaze-core` only returns models.
 
 ## Invariants
 
