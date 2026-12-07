@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflow that checks formatting, lint, and tests on Windows and Linux.
 - Confirmed GATT profile for the Zeblaze GTR 3 Pro documented in `docs/PROTOCOL.md`.
 - Confirmed GATT UUID registry, OTA/DFU write guard, AirSync pedometer parser, and hex helpers in `openblaze-core`.
+- `openblaze-cli` commands `read`, `monitor`, and guarded `write`, with hex output, UTF-8 previews, pedometer decoding, and notification capture.
 
 ### Fixed
 

@@ -20,7 +20,10 @@ The code is a Rust workspace with a hardware-independent core library, a command
 
 - Scan nearby BLE peripherals and filter by name, address, or signal strength.
 - Connect to a watch and dump every GATT service, characteristic, property, and descriptor.
-- Export scan and inspection results as JSON.
+- Read characteristics, preview values as hex and UTF-8, and decode WeChat pedometer data.
+- Monitor notifications in hex for a fixed duration.
+- Write guarded hex payloads, with protection against accidental OTA and DFU writes.
+- Export results as JSON.
 - Frame FitCloudPro messages with a pure protocol layer covered by unit tests.
 - Explore devices in a desktop application built with `iced`.
 
@@ -71,6 +74,30 @@ cargo run -p openblaze-cli -- scan --name gtr --min-rssi -70
 cargo run -p openblaze-cli -- scan --json
 ```
 
+Read a characteristic:
+
+```bash
+cargo run -p openblaze-cli -- read --name "GTR 3 Pro" --characteristic 0000fea1-0000-1000-8000-00805f9b34fb
+```
+
+Read every characteristic that supports reading:
+
+```bash
+cargo run -p openblaze-cli -- read --name "GTR 3 Pro" --all-readable
+```
+
+Monitor notifications for ten seconds:
+
+```bash
+cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 10
+```
+
+Write hexadecimal bytes:
+
+```bash
+cargo run -p openblaze-cli -- write --name "GTR 3 Pro" --data 010203
+```
+
 Start the desktop application:
 
 ```bash
@@ -87,8 +114,11 @@ cargo run -p openblaze-gui
 
 - **scan**: discovers BLE peripherals. Use `--name` to match part of a name, `--address` to match part of an address, and `--min-rssi` to hide weak signals.
 - **inspect**: connects to one device and prints its GATT profile. Select the device with `--address` or `--name`.
+- **read**: reads one characteristic with `--characteristic`, or every readable characteristic with `--all-readable`. Prints hex, a printable UTF-8 preview, and decoded pedometer steps for `0xFEA1`.
+- **monitor**: subscribes to a characteristic, by default `0000ff03-0000-1000-8000-00805f9b34fb`, and prints packets in hex for `--duration` seconds.
+- **write**: writes `--data` as hex to a characteristic, by default `0000ff02-0000-1000-8000-00805f9b34fb`. Use `--without-response` to force a write without response, and `--listen` to capture responses. The command refuses OTA and DFU characteristics unless `--allow-unsafe` is set.
 - **--json**: prints the result as JSON instead of text.
-- **--timeout**: sets the scan duration in seconds.
+- **--timeout**: sets the discovery duration in seconds.
 - **OPENBLAZE_LOG**: sets the log filter, for example `OPENBLAZE_LOG=debug`.
 - **Desktop application**: scans, connects, and shows the GATT profile in one window.
 
@@ -98,7 +128,7 @@ cargo run -p openblaze-gui
 OpenBlaze/
 ├── crates/
 │   ├── openblaze-core/   # models, protocol framing, transport trait
-│   ├── openblaze-cli/    # scan and inspect commands
+│   ├── openblaze-cli/    # scan, inspect, read, monitor, and write commands
 │   └── openblaze-gui/    # desktop application
 ├── docs/                 # architecture, protocol notes, status
 ├── AGENTS.md             # project conventions

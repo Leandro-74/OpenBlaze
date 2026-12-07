@@ -23,6 +23,19 @@ pub use btleplug_adapter::BtleplugTransport;
 /// `Box<dyn BleTransport>` without knowing the platform implementation.
 pub type TransportFuture<'a, T> = BoxFuture<'a, Result<T>>;
 
+/// Requested write behavior.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WriteMode {
+    /// Use a response when the characteristic supports it, otherwise write
+    /// without a response.
+    #[default]
+    Auto,
+    /// Require a write with response.
+    WithResponse,
+    /// Require a write without response.
+    WithoutResponse,
+}
+
 /// Asynchronous operations a BLE central must provide.
 ///
 /// Implementations are expected to be safe to share across threads. Methods
@@ -48,12 +61,52 @@ pub trait BleTransport: Send + Sync {
     /// Reads the current value of a characteristic.
     fn read(&self, characteristic: Uuid) -> TransportFuture<'_, Vec<u8>>;
 
-    /// Writes a value to a characteristic.
-    ///
-    /// The implementation chooses a write with or without response based on
-    /// the characteristic properties.
-    fn write(&self, characteristic: Uuid, data: Vec<u8>) -> TransportFuture<'_, ()>;
+    /// Writes a value to a characteristic using the requested mode.
+    fn write(
+        &self,
+        characteristic: Uuid,
+        data: Vec<u8>,
+        mode: WriteMode,
+    ) -> TransportFuture<'_, ()>;
+
+    /// Enables notifications or indications for a characteristic.
+    fn subscribe(&self, characteristic: Uuid) -> TransportFuture<'_, ()>;
+
+    /// Disables notifications or indications for a characteristic.
+    fn unsubscribe(&self, characteristic: Uuid) -> TransportFuture<'_, ()>;
 
     /// Streams characteristic notifications for the current connection.
     fn notifications(&self) -> BoxFuture<'_, Result<BoxStream<'static, Result<Notification>>>>;
+}
+
+/// Collects notifications for a fixed duration.
+///
+/// The function stops early if the stream ends or returns an error. This
+/// helper lives in the core so the CLI can monitor without another dependency
+/// on the futures crate.
+#[cfg(feature = "ble")]
+pub async fn collect_notifications(
+    mut stream: BoxStream<'static, Result<Notification>>,
+    duration: Duration,
+) -> Result<Vec<Notification>> {
+    use futures::StreamExt;
+
+    let deadline = tokio::time::sleep(duration);
+    tokio::pin!(deadline);
+    let mut notifications = Vec::new();
+
+    loop {
+        tokio::select! {
+            () = &mut deadline => break,
+            item = stream.next() => {
+                match item {
+                    Some(Ok(notification)) => notifications.push(notification),
+                    Some(Err(error)) => return Err(error),
+                    None => break,
+                }
+            }
+        }
+    }
+
+    Ok(notifications)
 }

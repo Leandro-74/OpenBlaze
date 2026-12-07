@@ -34,7 +34,7 @@ A pure codec for FitCloudPro frames. Encoding and decoding are deterministic and
 
 A frame has a two-byte magic, a version, a command, a sequence number, a little-endian payload length, the payload, and a one-byte additive checksum. `Frame::encode` and `Frame::decode` are the only entry points.
 
-The `protocol::gatt` module records every UUID confirmed on the reference device. `describe_service` and `describe_characteristic` map UUIDs to names, and `is_unsafe_write_characteristic` marks the OTA and DFU channels that must not be written by accident.
+The `protocol::gatt` module records every UUID confirmed on the reference device. `describe_service` and `describe_characteristic` map UUIDs to names, and `is_unsafe_write_characteristic` marks the OTA and DFU channels that must not be written by accident: `0xFFD1`, `0x6387`, and `0x6487`. The CLI write command refuses those UUIDs unless `--allow-unsafe` is passed.
 
 The `protocol::airsync` module parses the WeChat pedometer value: a flag byte, a required 24-bit step count, and optional 24-bit distance and calorie fields. The `protocol::hex` module parses and formats hexadecimal input without an external hex crate and provides a printable UTF-8 preview helper.
 
@@ -47,8 +47,10 @@ The `protocol::airsync` module parses the WeChat pedometer value: a flag byte, a
 - connect to a device by its platform identifier, then disconnect;
 - report connection state;
 - return the discovered GATT profile;
-- read and write characteristics;
-- open a stream of notifications.
+- read and write characteristics, with an explicit write mode;
+- subscribe and unsubscribe to notifications, and open a notification stream.
+
+`collect_notifications` drains a notification stream for a fixed duration. It lives in the core so the CLI does not need a second futures dependency.
 
 Methods return boxed futures so the trait stays object safe and can be used as a `Box<dyn BleTransport>`. The trait uses no platform types, which keeps it implementable by a mock.
 
@@ -66,7 +68,7 @@ Methods return boxed futures so the trait stays object safe and can be used as a
 
 ## Front ends
 
-`openblaze-cli` maps `scan` and `inspect` to transport calls and renders text or JSON. `openblaze-gui` keeps the same operations in an Elm-style state machine: messages trigger tasks, and tasks report results back as messages. Both front ends own their rendering; `openblaze-core` only returns models.
+`openblaze-cli` maps `scan`, `inspect`, `read`, `monitor`, and `write` to transport calls and renders text or JSON. Read output includes hex, a printable UTF-8 preview, and decoded pedometer fields. The write command checks the OTA/DFU guard before contacting the transport. `openblaze-gui` keeps the same operations in an Elm-style state machine: messages trigger tasks, and tasks report results back as messages. Both front ends own their rendering; `openblaze-core` only returns models.
 
 ## Invariants
 

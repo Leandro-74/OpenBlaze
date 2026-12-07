@@ -1,6 +1,6 @@
 //! Deterministic in-memory transport for tests and examples.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use futures::future::{BoxFuture, FutureExt, ready};
 use futures::stream::BoxStream;
 use uuid::Uuid;
 
-use super::{BleTransport, TransportFuture};
+use super::{BleTransport, TransportFuture, WriteMode};
 use crate::error::{Error, Result};
 use crate::model::{DeviceInfo, GattProfile, Notification, ScanFilter};
 
@@ -29,7 +29,8 @@ struct MockState {
     profile: GattProfile,
     connected_id: Option<String>,
     reads: HashMap<Uuid, Vec<u8>>,
-    writes: Vec<(Uuid, Vec<u8>)>,
+    writes: Vec<(Uuid, Vec<u8>, WriteMode)>,
+    subscriptions: BTreeSet<Uuid>,
 }
 
 impl MockTransport {
@@ -55,7 +56,23 @@ impl MockTransport {
     /// Returns every write performed so far, in order.
     #[must_use]
     pub fn writes(&self) -> Vec<(Uuid, Vec<u8>)> {
+        self.lock()
+            .writes
+            .iter()
+            .map(|(uuid, data, _)| (*uuid, data.clone()))
+            .collect()
+    }
+
+    /// Returns every write with the mode that was used.
+    #[must_use]
+    pub fn writes_with_mode(&self) -> Vec<(Uuid, Vec<u8>, WriteMode)> {
         self.lock().writes.clone()
+    }
+
+    /// Returns the characteristics with active subscriptions.
+    #[must_use]
+    pub fn subscriptions(&self) -> Vec<Uuid> {
+        self.lock().subscriptions.iter().copied().collect()
     }
 
     /// Returns the identifier of the connected device, if any.
@@ -129,7 +146,56 @@ impl BleTransport for MockTransport {
         ready(result).boxed()
     }
 
-    fn write(&self, characteristic: Uuid, data: Vec<u8>) -> TransportFuture<'_, ()> {
+    fn write(
+        &self,
+        characteristic: Uuid,
+        data: Vec<u8>,
+        mode: WriteMode,
+    ) -> TransportFuture<'_, ()> {
+        let mut state = self.lock();
+        let result = if state.connected_id.is_none() {
+            Err(Error::NotConnected)
+        } else {
+            match state.profile.characteristic(characteristic) {
+                None => Err(Error::CharacteristicNotFound(characteristic)),
+                Some(characteristic_info) => {
+                    let selected = match mode {
+                        WriteMode::Auto if characteristic_info.properties.write => {
+                            Some(WriteMode::WithResponse)
+                        }
+                        WriteMode::Auto
+                            if characteristic_info.properties.write_without_response =>
+                        {
+                            Some(WriteMode::WithoutResponse)
+                        }
+                        WriteMode::WithResponse if characteristic_info.properties.write => {
+                            Some(WriteMode::WithResponse)
+                        }
+                        WriteMode::WithoutResponse
+                            if characteristic_info.properties.write_without_response =>
+                        {
+                            Some(WriteMode::WithoutResponse)
+                        }
+                        _ => None,
+                    };
+
+                    match selected {
+                        Some(selected) => {
+                            state.writes.push((characteristic, data, selected));
+                            Ok(())
+                        }
+                        None => Err(Error::UnsupportedOperation {
+                            uuid: characteristic,
+                            operation: "write",
+                        }),
+                    }
+                }
+            }
+        };
+        ready(result).boxed()
+    }
+
+    fn subscribe(&self, characteristic: Uuid) -> TransportFuture<'_, ()> {
         let mut state = self.lock();
         let result = if state.connected_id.is_none() {
             Err(Error::NotConnected)
@@ -137,21 +203,24 @@ impl BleTransport for MockTransport {
             match state.profile.characteristic(characteristic) {
                 None => Err(Error::CharacteristicNotFound(characteristic)),
                 Some(characteristic_info)
-                    if !characteristic_info.properties.write
-                        && !characteristic_info.properties.write_without_response =>
+                    if characteristic_info.properties.notify
+                        || characteristic_info.properties.indicate =>
                 {
-                    Err(Error::UnsupportedOperation {
-                        uuid: characteristic,
-                        operation: "write",
-                    })
-                }
-                Some(_) => {
-                    state.writes.push((characteristic, data));
+                    state.subscriptions.insert(characteristic);
                     Ok(())
                 }
+                Some(_) => Err(Error::UnsupportedOperation {
+                    uuid: characteristic,
+                    operation: "subscribe",
+                }),
             }
         };
         ready(result).boxed()
+    }
+
+    fn unsubscribe(&self, characteristic: Uuid) -> TransportFuture<'_, ()> {
+        self.lock().subscriptions.remove(&characteristic);
+        ready(Ok(())).boxed()
     }
 
     fn notifications(&self) -> BoxFuture<'_, Result<BoxStream<'static, Result<Notification>>>> {
@@ -174,6 +243,7 @@ mod tests {
     const DEVICE_ID: &str = "device-1";
     const READ_UUID: u128 = 0x1000;
     const WRITE_UUID: u128 = 0x1001;
+    const NOTIFY_UUID: u128 = 0x1002;
 
     fn device() -> DeviceInfo {
         DeviceInfo {
@@ -202,6 +272,15 @@ mod tests {
                         uuid: Uuid::from_u128(WRITE_UUID),
                         properties: GattProperties {
                             write: true,
+                            ..GattProperties::default()
+                        },
+                        descriptors: Vec::new(),
+                    },
+                    GattCharacteristic {
+                        uuid: Uuid::from_u128(NOTIFY_UUID),
+                        properties: GattProperties {
+                            read: true,
+                            notify: true,
                             ..GattProperties::default()
                         },
                         descriptors: Vec::new(),
@@ -322,12 +401,24 @@ mod tests {
             .await
             .expect("connect");
         transport
-            .write(Uuid::from_u128(WRITE_UUID), vec![0x01, 0x02])
+            .write(
+                Uuid::from_u128(WRITE_UUID),
+                vec![0x01, 0x02],
+                WriteMode::Auto,
+            )
             .await
             .expect("write");
         assert_eq!(
             transport.writes(),
             vec![(Uuid::from_u128(WRITE_UUID), vec![0x01, 0x02])]
+        );
+        assert_eq!(
+            transport.writes_with_mode(),
+            vec![(
+                Uuid::from_u128(WRITE_UUID),
+                vec![0x01, 0x02],
+                WriteMode::WithResponse
+            )]
         );
     }
 
@@ -340,8 +431,62 @@ mod tests {
             .expect("connect");
         assert!(matches!(
             transport
-                .write(Uuid::from_u128(READ_UUID), vec![0x01])
+                .write(Uuid::from_u128(READ_UUID), vec![0x01], WriteMode::Auto)
                 .await,
+            Err(Error::UnsupportedOperation { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn write_rejects_unsupported_mode() {
+        let transport = MockTransport::new(vec![device()], profile());
+        transport
+            .connect(DEVICE_ID.to_string())
+            .await
+            .expect("connect");
+        assert!(matches!(
+            transport
+                .write(
+                    Uuid::from_u128(WRITE_UUID),
+                    vec![0x01],
+                    WriteMode::WithoutResponse
+                )
+                .await,
+            Err(Error::UnsupportedOperation { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn subscribe_tracks_notifying_characteristics() {
+        let transport = MockTransport::new(vec![device()], profile());
+        transport
+            .connect(DEVICE_ID.to_string())
+            .await
+            .expect("connect");
+        transport
+            .subscribe(Uuid::from_u128(NOTIFY_UUID))
+            .await
+            .expect("subscribe");
+        assert_eq!(
+            transport.subscriptions(),
+            vec![Uuid::from_u128(NOTIFY_UUID)]
+        );
+        transport
+            .unsubscribe(Uuid::from_u128(NOTIFY_UUID))
+            .await
+            .expect("unsubscribe");
+        assert!(transport.subscriptions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn subscribe_rejects_non_notifying_characteristic() {
+        let transport = MockTransport::new(vec![device()], profile());
+        transport
+            .connect(DEVICE_ID.to_string())
+            .await
+            .expect("connect");
+        assert!(matches!(
+            transport.subscribe(Uuid::from_u128(READ_UUID)).await,
             Err(Error::UnsupportedOperation { .. })
         ));
     }

@@ -17,7 +17,7 @@ use futures::stream::BoxStream;
 use tracing::{debug, info};
 use uuid::Uuid;
 
-use super::{BleTransport, TransportFuture};
+use super::{BleTransport, TransportFuture, WriteMode};
 use crate::error::{Error, Result};
 use crate::model::{
     DeviceInfo, GattCharacteristic, GattDescriptor, GattProfile, GattProperties, GattService,
@@ -198,24 +198,62 @@ impl BleTransport for BtleplugTransport {
         .boxed()
     }
 
-    fn write(&self, characteristic: Uuid, data: Vec<u8>) -> TransportFuture<'_, ()> {
+    fn write(
+        &self,
+        characteristic: Uuid,
+        data: Vec<u8>,
+        mode: WriteMode,
+    ) -> TransportFuture<'_, ()> {
         async move {
             let peripheral = self.connected_peripheral()?;
             let target = find_characteristic(&peripheral, characteristic)?;
-            let write_type = if target.properties.contains(CharPropFlags::WRITE) {
-                WriteType::WithResponse
-            } else if target
-                .properties
-                .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE)
-            {
-                WriteType::WithoutResponse
-            } else {
-                return Err(Error::UnsupportedOperation {
-                    uuid: characteristic,
-                    operation: "write",
-                });
+            let write_type = match mode {
+                WriteMode::Auto if target.properties.contains(CharPropFlags::WRITE) => {
+                    WriteType::WithResponse
+                }
+                WriteMode::Auto
+                    if target
+                        .properties
+                        .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) =>
+                {
+                    WriteType::WithoutResponse
+                }
+                WriteMode::WithResponse if target.properties.contains(CharPropFlags::WRITE) => {
+                    WriteType::WithResponse
+                }
+                WriteMode::WithoutResponse
+                    if target
+                        .properties
+                        .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) =>
+                {
+                    WriteType::WithoutResponse
+                }
+                _ => {
+                    return Err(Error::UnsupportedOperation {
+                        uuid: characteristic,
+                        operation: "write",
+                    });
+                }
             };
             Ok(peripheral.write(&target, &data, write_type).await?)
+        }
+        .boxed()
+    }
+
+    fn subscribe(&self, characteristic: Uuid) -> TransportFuture<'_, ()> {
+        async move {
+            let peripheral = self.connected_peripheral()?;
+            let target = find_characteristic(&peripheral, characteristic)?;
+            Ok(peripheral.subscribe(&target).await?)
+        }
+        .boxed()
+    }
+
+    fn unsubscribe(&self, characteristic: Uuid) -> TransportFuture<'_, ()> {
+        async move {
+            let peripheral = self.connected_peripheral()?;
+            let target = find_characteristic(&peripheral, characteristic)?;
+            Ok(peripheral.unsubscribe(&target).await?)
         }
         .boxed()
     }

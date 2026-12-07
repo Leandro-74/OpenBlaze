@@ -22,10 +22,12 @@ pub use protocol::gatt::{
     describe_characteristic, describe_service, is_unsafe_write_characteristic,
 };
 pub use protocol::{
-    Frame, MAX_PAYLOAD_LEN, Pedometer, format_hex_bytes, parse_hex_bytes, printable_preview,
+    Frame, MAX_PAYLOAD_LEN, Pedometer, format_hex_bytes, parse_hex_bytes, parse_pedometer,
+    printable_preview,
 };
 pub use transport::mock::MockTransport;
-pub use transport::{BleTransport, TransportFuture};
+pub use transport::{BleTransport, TransportFuture, WriteMode};
+pub use uuid::Uuid;
 
 #[cfg(feature = "ble")]
-pub use transport::BtleplugTransport;
+pub use transport::{BtleplugTransport, collect_notifications};
