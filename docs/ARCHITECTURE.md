@@ -74,6 +74,10 @@ Methods return boxed futures so the trait stays object safe and can be used as a
 
 ## Cross-cutting concerns
 
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on `windows-latest` and `ubuntu-latest` for every push to `main` and every pull request. It checks formatting, runs Clippy with warnings denied, and runs the workspace tests. The Linux job installs `libdbus-1-dev` and `pkg-config` before building.
+
 ### Logging
 
 Both binaries use `tracing` with `tracing-subscriber`. The filter comes from `OPENBLAZE_LOG`, then `RUST_LOG`, then `info`.
