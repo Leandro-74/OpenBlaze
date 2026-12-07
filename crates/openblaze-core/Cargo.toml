@@ -1,0 +1,25 @@
+[package]
+name = "openblaze-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core models, protocol framing, and BLE transport abstraction for OpenBlaze"
+
+[features]
+default = ["ble"]
+ble = ["dep:btleplug", "dep:tokio"]
+
+[dependencies]
+btleplug = { workspace = true, optional = true }
+bytes.workspace = true
+futures.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

@@ -30,7 +30,10 @@ Plain data types: `DeviceInfo`, `GattProfile`, `GattService`, `GattCharacteristi
 
 ### Protocol
 
-A pure codec for FitCloudPro frames. Encoding and decoding are deterministic and have no I/O. Unit tests cover round trips and malformed input. The frame envelope is provisional until captures from a real watch confirm it; see [PROTOCOL.md](PROTOCOL.md).
+A pure codec for FitCloudPro frames. Encoding and decoding are deterministic and have no I/O. Unit tests cover round trips, the maximum payload, and malformed input. The frame envelope is provisional until captures from a real watch confirm it; see [PROTOCOL.md](PROTOCOL.md).
+
+A frame has a two-byte magic, a version, a command, a sequence number, a little-endian payload length, the payload, and a one-byte additive checksum. `Frame::encode` and `Frame::decode` are the only entry points.
+
 
 ### Transport
 
@@ -41,11 +44,14 @@ A pure codec for FitCloudPro frames. Encoding and decoding are deterministic and
 - report connection state;
 - return the discovered GATT profile;
 - read and write characteristics;
-- stream notifications.
+- open a stream of notifications.
 
-Methods return boxed futures so the trait stays object safe and can be used as `dyn BleTransport`. The trait uses no platform types, which keeps it implementable by a mock.
+Methods return boxed futures so the trait stays object safe and can be used as a `Box<dyn BleTransport>`. The trait uses no platform types, which keeps it implementable by a mock.
 
-`btleplug` provides the platform implementation. On Windows it uses WinRT; on Linux it uses BlueZ through D-Bus. Platform differences stay inside this adapter.
+`openblaze-core` ships `MockTransport`, an in-memory implementation used by tests. It records writes and returns registered read values.
+
+`btleplug` provides the platform implementation in `BtleplugTransport`. On Windows it uses WinRT; on Linux it uses BlueZ through D-Bus. Platform differences stay inside this adapter. The adapter is compiled only with the `ble` feature, which is enabled by default. Building with `--no-default-features` keeps the models, protocol, and mock transport available without any platform BLE dependency.
+
 
 ## Data flow
 
