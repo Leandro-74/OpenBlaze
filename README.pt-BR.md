@@ -64,6 +64,13 @@ Inspecionar o perfil GATT de um dispositivo:
 cargo run -p openblaze-cli -- inspect --address AA:BB:CC:DD:EE:FF
 ```
 
+Filtrar uma busca e mostrar JSON:
+
+```bash
+cargo run -p openblaze-cli -- scan --name gtr --min-rssi -70
+cargo run -p openblaze-cli -- scan --json
+```
+
 Iniciar o aplicativo desktop:
 
 ```bash
