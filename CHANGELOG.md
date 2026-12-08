@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FitCloudSession` for sequence management, frame writes, ACKs, notification subscription, and response reassembly.
 - CLI frame decoding in `monitor`, `send-frame`, L1 ACKs, and sensitive-characteristic filtering in all-readable output.
 - `openblaze-gui` live FitCloudPro monitor with reassembled L1/L2 frames, decoded events, and hidden sensitive values.
+- Confirmed media action byte mapping and L1 ACK round-trip documented in `docs/PROTOCOL.md`.
 
 ### Fixed
 

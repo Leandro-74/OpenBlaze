@@ -130,6 +130,15 @@ The following L2 payloads and checksums were observed in the notification stream
 | `07 00 03 00 01 05` | `60 C0` | `00 04` through `00 07` |
 | `02 00 3C 00 00` | `CC B9` | `00 08` through `00 09` |
 
+### ACK round-trip
+
+The L1 ACK path is confirmed on the physical watch:
+
+- `monitor --ack` decoded eight reassembled frames and sent eight L1 ACKs.
+- `send-frame` written to `0xFF02` received an `L1 seq=0 ACK` on `0xFF03`.
+
+This confirms bidirectional L1/L2 framing and CRC-16/ARC on real hardware.
+
 ## L2 packet
 
 | Offset | Size | Field |
@@ -150,10 +159,20 @@ Observed events from the watch to the host:
 
 | Command | Version | Key | Value | Meaning |
 | --- | --- | --- | --- | --- |
-| `0x07` | `0x00` | `0x03` | 1 byte (`0x02` through `0x06`) | Media control pressed on the watch. |
+| `0x07` | `0x00` | `0x03` | 1 byte | Media control pressed on the watch. See the action mapping below. |
 | `0x02` | `0x00` | `0x3C` | empty | Device event, observed as a find-phone request. |
 
-The exact meaning of each media action byte is not confirmed. The decoder keeps the raw action byte.
+### Media action mapping
+
+| Value | Action |
+| --- | --- |
+| `0x02` | Play/Pause |
+| `0x03` | Next Track |
+| `0x04` | Previous Track |
+| `0x05` | Volume Up |
+| `0x06` | Volume Down |
+
+Other values remain unknown and are preserved as raw action bytes by the decoder.
 
 ## WeChat pedometer payload
 
@@ -176,9 +195,8 @@ The layout is confirmed on this device. No actual health measurement is recorded
 
 ## Open questions
 
-- The meaning of each media control action byte.
 - The command identifier space beyond the two observed events.
-- How the watch requests acknowledgements and how retransmission works.
+- How the watch handles acknowledgements and retransmission for multi-chunk payloads.
 - The authentication or pairing sequence, if any.
 - The meaning of the Realtek vendor metadata characteristics.
 - Watchface and firmware update framing for the RTL8763EW.
@@ -193,6 +211,6 @@ The layout is confirmed on this device. No actual health measurement is recorded
 
 ## Known limitations
 
-- Media action names are not mapped yet; the raw byte is preserved.
+- The wider command space is not mapped yet.
 - Captures from the official app are still needed for the command space.
 - The project does not claim compatibility with other models until their dumps are collected.
