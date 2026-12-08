@@ -26,7 +26,7 @@ The code is a Rust workspace with a hardware-independent core library, a command
 - Write guarded hex payloads, with protection against accidental OTA and DFU writes.
 - Export results as JSON.
 - Frame FitCloudPro messages with a pure protocol layer covered by unit tests.
-- Explore devices in a desktop application built with `iced`, with known GATT names and buttons to read readable characteristics.
+- Monitor notifications live, decode FitCloudPro L1/L2 frames, and show watch events in the desktop application.
 
 ## Requirements
 
@@ -141,7 +141,7 @@ cargo run -p openblaze-gui
 - **--timeout**: sets the discovery duration in seconds.
 - **--include-sensitive**: includes device-address values in an all-readable pass.
 - **OPENBLAZE_LOG**: sets the log filter, for example `OPENBLAZE_LOG=debug`.
-- **Desktop application**: scans, connects, shows known GATT names, and reads readable characteristics.
+- **Desktop application**: scans, connects, shows known GATT names, reads readable characteristics, hides sensitive values, and monitors decoded FitCloudPro frames and events.
 
 ## Project structure
 

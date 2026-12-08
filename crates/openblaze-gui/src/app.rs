@@ -6,14 +6,22 @@ use std::time::Duration;
 
 use iced::widget::{Column, button, column, container, row, scrollable, text, text_input};
 use iced::{Element, Length, Task};
-use openblaze_core::protocol::gatt::{WECHAT_PEDOMETER, describe_characteristic, describe_service};
+use openblaze_core::protocol::gatt::{
+    FITCLOUD_NOTIFY, WECHAT_PEDOMETER, describe_characteristic, describe_service,
+    is_sensitive_characteristic,
+};
 use openblaze_core::{
-    BleTransport, BtleplugTransport, DeviceInfo, GattProfile, Pedometer, ScanFilter, Uuid,
-    format_hex_bytes, parse_pedometer, printable_preview,
+    BleTransport, BtleplugTransport, DecodedWatchFrame, DeviceInfo, GattProfile, L1Reassembler,
+    Notification, Pedometer, ScanFilter, Uuid, collect_notifications, format_hex_bytes,
+    parse_pedometer, printable_preview,
 };
 
 /// Scan duration used by the application.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(3);
+/// Duration of one live monitor batch.
+const MONITOR_TICK: Duration = Duration::from_secs(1);
+/// Maximum number of decoded monitor frames kept in memory.
+const MAX_MONITOR_FRAMES: usize = 100;
 /// Maximum number of log entries kept in memory.
 const MAX_LOG_ENTRIES: usize = 200;
 
@@ -66,6 +74,9 @@ pub struct OpenBlaze {
     selected: Option<String>,
     profile: Option<GattProfile>,
     reads: HashMap<Uuid, ReadDisplay>,
+    monitoring: bool,
+    reassembler: L1Reassembler,
+    frames: Vec<DecodedWatchFrame>,
     status: Status,
     connected: bool,
     log: Vec<String>,
@@ -78,11 +89,22 @@ struct ReadDisplay {
     hex: String,
     utf8: Option<String>,
     pedometer: Option<Pedometer>,
+    sensitive: bool,
     error: Option<String>,
 }
 
 impl ReadDisplay {
     fn from_bytes(characteristic: Uuid, bytes: &[u8]) -> Self {
+        if is_sensitive_characteristic(characteristic) {
+            return Self {
+                hex: "hidden by policy".to_string(),
+                utf8: None,
+                pedometer: None,
+                sensitive: true,
+                error: None,
+            };
+        }
+
         let pedometer = (characteristic == WECHAT_PEDOMETER)
             .then(|| parse_pedometer(bytes).ok())
             .flatten();
@@ -90,6 +112,7 @@ impl ReadDisplay {
             hex: format_hex_bytes(bytes),
             utf8: printable_preview(bytes),
             pedometer,
+            sensitive: false,
             error: None,
         }
     }
@@ -99,6 +122,7 @@ impl ReadDisplay {
             hex: String::new(),
             utf8: None,
             pedometer: None,
+            sensitive: false,
             error: Some(error),
         }
     }
@@ -134,6 +158,14 @@ pub enum Message {
     },
     /// The name filter changed.
     FilterChanged(String),
+    /// Start listening for FitCloudPro notifications.
+    StartMonitor,
+    /// Stop listening for notifications.
+    StopMonitor,
+    /// One monitor batch finished.
+    MonitorTick(Result<Vec<Notification>, String>),
+    /// Unsubscribe finished after stopping the monitor.
+    MonitorStopped(Result<(), String>),
 }
 
 impl OpenBlaze {
@@ -226,6 +258,9 @@ impl OpenBlaze {
                 self.status = Status::Connected;
                 self.profile = Some(profile);
                 self.reads.clear();
+                self.monitoring = false;
+                self.reassembler.reset();
+                self.frames.clear();
                 let services = self
                     .profile
                     .as_ref()
@@ -237,6 +272,9 @@ impl OpenBlaze {
                 self.connected = false;
                 self.profile = None;
                 self.reads.clear();
+                self.monitoring = false;
+                self.reassembler.reset();
+                self.frames.clear();
                 self.status = Status::Error(error.clone());
                 self.log(format!("Connection failed: {error}"));
                 Task::none()
@@ -249,6 +287,7 @@ impl OpenBlaze {
                     return Task::none();
                 }
                 self.status = Status::Disconnecting;
+                self.monitoring = false;
                 self.log("Disconnecting...");
                 Task::perform(
                     async move {
@@ -264,6 +303,9 @@ impl OpenBlaze {
                 self.connected = false;
                 self.profile = None;
                 self.reads.clear();
+                self.monitoring = false;
+                self.reassembler.reset();
+                self.frames.clear();
                 self.status = Status::Ready;
                 self.log("Disconnected.");
                 Task::none()
@@ -309,7 +351,11 @@ impl OpenBlaze {
                 match result {
                     Ok(bytes) => {
                         let value = ReadDisplay::from_bytes(characteristic, &bytes);
-                        self.log(format!("Read {name}: {}", value.hex));
+                        if value.sensitive {
+                            self.log(format!("Read {name}: sensitive value hidden."));
+                        } else {
+                            self.log(format!("Read {name}: {}", value.hex));
+                        }
                         self.reads.insert(characteristic, value);
                     }
                     Err(error) => {
@@ -318,6 +364,77 @@ impl OpenBlaze {
                             .insert(characteristic, ReadDisplay::from_error(error));
                     }
                 }
+                Task::none()
+            }
+            Message::StartMonitor => {
+                if !self.connected || self.status.is_busy() {
+                    self.log("Monitor ignored: connect to a device first.");
+                    return Task::none();
+                }
+                if self.monitoring {
+                    return Task::none();
+                }
+                let Some(transport) = self.transport.clone() else {
+                    self.log("Monitor failed: Bluetooth is not initialized.");
+                    return Task::none();
+                };
+
+                self.monitoring = true;
+                self.reassembler.reset();
+                self.frames.clear();
+                self.log("Starting FitCloudPro monitor...");
+                monitor_start_task(transport)
+            }
+            Message::StopMonitor => {
+                if !self.monitoring {
+                    return Task::none();
+                }
+                self.monitoring = false;
+                self.log("Stopping FitCloudPro monitor...");
+                self.transport
+                    .clone()
+                    .map_or_else(Task::none, monitor_stop_task)
+            }
+            Message::MonitorTick(Ok(notifications)) => {
+                if !self.monitoring {
+                    return Task::none();
+                }
+
+                for notification in notifications {
+                    if notification.characteristic != FITCLOUD_NOTIFY {
+                        continue;
+                    }
+                    match self.reassembler.push(&notification.value) {
+                        Ok(Some(frame)) => {
+                            let decoded = DecodedWatchFrame::from_l1(frame);
+                            self.log(format!("Monitor: {}", decoded_frame_label(&decoded)));
+                            self.frames.push(decoded);
+                            if self.frames.len() > MAX_MONITOR_FRAMES {
+                                self.frames.remove(0);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => self.log(format!("Monitor decode error: {error}")),
+                    }
+                }
+
+                self.transport
+                    .clone()
+                    .map_or_else(Task::none, monitor_tick_task)
+            }
+            Message::MonitorTick(Err(error)) => {
+                self.monitoring = false;
+                self.log(format!("Monitor failed: {error}"));
+                self.transport
+                    .clone()
+                    .map_or_else(Task::none, monitor_stop_task)
+            }
+            Message::MonitorStopped(Ok(())) => {
+                self.log("Monitor stopped.");
+                Task::none()
+            }
+            Message::MonitorStopped(Err(error)) => {
+                self.log(format!("Monitor unsubscribe failed: {error}"));
                 Task::none()
             }
             Message::FilterChanged(value) => {
@@ -403,6 +520,9 @@ impl OpenBlaze {
                         "    properties: {}",
                         characteristic.properties.summary()
                     )));
+                    if is_sensitive_characteristic(uuid) {
+                        entry = entry.push(text("    sensitive value; hidden by policy"));
+                    }
                     for descriptor in &characteristic.descriptors {
                         entry = entry.push(text(format!("    descriptor {}", descriptor.uuid)));
                     }
@@ -440,11 +560,25 @@ impl OpenBlaze {
             log = log.push(text(entry).size(12));
         }
 
+        let mut frames = Column::new().spacing(2);
+        if self.frames.is_empty() {
+            frames = frames.push(text("No decoded frames yet.").size(12));
+        } else {
+            for frame in self.frames.iter().rev().take(40) {
+                frames = frames.push(text(decoded_frame_label(frame)).size(12));
+            }
+        }
+
         let connect = button("Connect").on_press_maybe(
             (!busy && !self.connected && self.selected.is_some()).then_some(Message::Connect),
         );
         let disconnect = button("Disconnect")
             .on_press_maybe((!busy && self.connected).then_some(Message::Disconnect));
+        let start_monitor = button("Monitor").on_press_maybe(
+            (!busy && self.connected && !self.monitoring).then_some(Message::StartMonitor),
+        );
+        let stop_monitor =
+            button("Stop").on_press_maybe(self.monitoring.then_some(Message::StopMonitor));
 
         let selected = self
             .selected
@@ -459,10 +593,22 @@ impl OpenBlaze {
             column![
                 text("Inspection").size(22),
                 row![text(self.status.label()).size(16), connect, disconnect].spacing(10),
+                row![
+                    start_monitor,
+                    stop_monitor,
+                    text(if self.monitoring {
+                        "Monitoring 0xFF03"
+                    } else {
+                        "Monitor idle"
+                    })
+                ]
+                .spacing(10),
                 text(format!("Selected: {selected}")),
-                scrollable(profile).height(Length::Fixed(300.0)),
+                scrollable(profile).height(Length::Fixed(260.0)),
+                text("Decoded frames").size(18),
+                scrollable(frames).height(Length::Fixed(110.0)),
                 text("Event log").size(18),
-                scrollable(log).height(Length::Fixed(160.0)),
+                scrollable(log).height(Length::Fixed(140.0)),
             ]
             .spacing(10),
         )
@@ -498,6 +644,73 @@ fn characteristic_label(uuid: Uuid) -> &'static str {
     describe_characteristic(uuid).unwrap_or("unknown characteristic")
 }
 
+fn decoded_frame_label(frame: &DecodedWatchFrame) -> String {
+    let kind = if frame.flags.is_ack() {
+        "ACK"
+    } else if frame.flags.is_error() {
+        "ERR"
+    } else {
+        "DATA"
+    };
+    let mut label = format!("L1 seq={} {kind}", frame.sequence);
+    if let (Some(command), Some(version)) = (frame.command, frame.version) {
+        label.push_str(&format!(" command=0x{command:02X} version={version}"));
+    }
+    if let Some(event) = &frame.event {
+        label.push_str(&format!(" event={}", event.label()));
+    }
+    if let Some(error) = &frame.error {
+        label.push_str(&format!(" error={error}"));
+    }
+    label
+}
+
+fn monitor_start_task(transport: Arc<BtleplugTransport>) -> Task<Message> {
+    Task::perform(
+        async move {
+            transport
+                .subscribe(FITCLOUD_NOTIFY)
+                .await
+                .map_err(|error| error.to_string())?;
+            let stream = transport
+                .notifications()
+                .await
+                .map_err(|error| error.to_string())?;
+            collect_notifications(stream, MONITOR_TICK)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        Message::MonitorTick,
+    )
+}
+
+fn monitor_tick_task(transport: Arc<BtleplugTransport>) -> Task<Message> {
+    Task::perform(
+        async move {
+            let stream = transport
+                .notifications()
+                .await
+                .map_err(|error| error.to_string())?;
+            collect_notifications(stream, MONITOR_TICK)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        Message::MonitorTick,
+    )
+}
+
+fn monitor_stop_task(transport: Arc<BtleplugTransport>) -> Task<Message> {
+    Task::perform(
+        async move {
+            transport
+                .unsubscribe(FITCLOUD_NOTIFY)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        Message::MonitorStopped,
+    )
+}
+
 fn scan_task(transport: Arc<BtleplugTransport>, filter: ScanFilter) -> Task<Message> {
     Task::perform(
         async move {
@@ -516,6 +729,7 @@ mod tests {
     use openblaze_core::GattCharacteristic;
     use openblaze_core::GattProperties;
     use openblaze_core::GattService;
+    use openblaze_core::L1Frame;
     use openblaze_core::protocol::gatt;
 
     fn device(id: &str, name: &str) -> DeviceInfo {
@@ -692,6 +906,98 @@ mod tests {
 
         drop(app.update(Message::ConnectFinished(Ok(profile()))));
         assert!(app.reads.is_empty());
+    }
+
+    #[test]
+    fn sensitive_read_is_hidden() {
+        let mut app = OpenBlaze {
+            connected: true,
+            ..OpenBlaze::default()
+        };
+        drop(app.update(Message::ReadFinished {
+            characteristic: gatt::REALTEK_INFO_FFD2,
+            result: Ok(vec![0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]),
+        }));
+
+        let read = app
+            .reads
+            .get(&gatt::REALTEK_INFO_FFD2)
+            .expect("stored read");
+        assert!(read.sensitive);
+        assert_eq!(read.hex, "hidden by policy");
+        let last = app.log.last().expect("log entry");
+        assert!(last.contains("sensitive value hidden"));
+        assert!(!last.contains("AA BB"));
+    }
+
+    #[test]
+    fn monitor_requires_connection() {
+        let mut app = OpenBlaze::default();
+        drop(app.update(Message::StartMonitor));
+        assert!(!app.monitoring);
+        assert!(
+            app.log
+                .last()
+                .is_some_and(|entry| entry.contains("connect to a device first"))
+        );
+    }
+
+    #[test]
+    fn monitor_tick_decodes_split_frame() {
+        let frame = L1Frame::new(0, [0x07, 0x00, 0x03, 0x00, 0x01, 0x02]);
+        let encoded = frame.encode().expect("frame");
+        let notifications = vec![
+            Notification {
+                characteristic: gatt::FITCLOUD_NOTIFY,
+                value: encoded[..8].to_vec(),
+            },
+            Notification {
+                characteristic: gatt::FITCLOUD_NOTIFY,
+                value: encoded[8..].to_vec(),
+            },
+        ];
+        let mut app = OpenBlaze {
+            monitoring: true,
+            ..OpenBlaze::default()
+        };
+
+        drop(app.update(Message::MonitorTick(Ok(notifications))));
+
+        assert_eq!(app.frames.len(), 1);
+        assert_eq!(
+            app.frames[0].event.as_ref().map(|event| event.label()),
+            Some("media control 0x02".to_string())
+        );
+        assert!(
+            app.log
+                .last()
+                .is_some_and(|entry| entry.contains("media control 0x02"))
+        );
+    }
+
+    #[test]
+    fn monitor_tick_error_stops_monitoring() {
+        let mut app = OpenBlaze {
+            monitoring: true,
+            ..OpenBlaze::default()
+        };
+        drop(app.update(Message::MonitorTick(Err("timeout".to_string()))));
+        assert!(!app.monitoring);
+        assert!(
+            app.log
+                .last()
+                .is_some_and(|entry| entry.contains("Monitor failed"))
+        );
+    }
+
+    #[test]
+    fn stop_monitor_without_transport() {
+        let mut app = OpenBlaze {
+            monitoring: true,
+            ..OpenBlaze::default()
+        };
+        drop(app.update(Message::StopMonitor));
+        assert!(!app.monitoring);
     }
 
     #[test]
