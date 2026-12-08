@@ -21,7 +21,8 @@ O código é um workspace Rust com uma biblioteca central independente de hardwa
 - Procurar periféricos BLE próximos e filtrar por nome, endereço ou intensidade do sinal.
 - Conectar a um relógio e listar todos os serviços, características, propriedades e descritores GATT.
 - Ler características, mostrar valores em hex e UTF-8 e decodificar dados do pedômetro WeChat.
-- Monitorar notificações em hex por um período definido.
+- Monitorar notificações, remontar quadros FitCloudPro L1/L2 e decodificar eventos do relógio.
+- Enviar quadros FitCloudPro com CRC-16/ARC e capturar respostas opcionalmente.
 - Escrever dados hex com proteção contra escritas acidentais em OTA e DFU.
 - Exportar resultados em JSON.
 - Montar mensagens FitCloudPro com uma camada de protocolo pura coberta por testes unitários.
@@ -86,10 +87,28 @@ Ler todas as características que aceitam leitura:
 cargo run -p openblaze-cli -- read --name "GTR 3 Pro" --all-readable
 ```
 
+Valores de características sensíveis são omitidos por padrão. Inclua-os explicitamente:
+
+```bash
+cargo run -p openblaze-cli -- read --name "GTR 3 Pro" --all-readable --include-sensitive
+```
+
 Monitorar notificações por dez segundos:
 
 ```bash
 cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 10
+```
+
+Monitorar, decodificar quadros e confirmá-los:
+
+```bash
+cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 10 --ack
+```
+
+Enviar um quadro FitCloudPro e capturar respostas:
+
+```bash
+cargo run -p openblaze-cli -- send-frame --name "GTR 3 Pro" --cmd 07 --key 03 --value 02 --listen 3
 ```
 
 Escrever bytes em hexadecimal:
@@ -114,11 +133,13 @@ cargo run -p openblaze-gui
 
 - **scan**: descobre periféricos BLE. Use `--name` para procurar parte de um nome, `--address` para procurar parte de um endereço e `--min-rssi` para ocultar sinais fracos.
 - **inspect**: conecta a um dispositivo e mostra o perfil GATT. Escolha o dispositivo com `--address` ou `--name`.
-- **read**: lê uma característica com `--characteristic`, ou todas as características com leitura com `--all-readable`. Mostra hex, uma prévia UTF-8 imprimível e os passos decodificados para `0xFEA1`.
-- **monitor**: assina uma característica, por padrão `0000ff03-0000-1000-8000-00805f9b34fb`, e mostra os pacotes em hex por `--duration` segundos.
+- **read**: lê uma característica com `--characteristic`, ou todas as características com leitura com `--all-readable`. Mostra hex, uma prévia UTF-8 imprimível e os passos decodificados para `0xFEA1`. Valores sensíveis (`0xFFD2`, `0xFEC9`) são omitidos em uma leitura de todas, a menos que `--include-sensitive` seja usado.
+- **monitor**: assina uma característica, por padrão `0000ff03-0000-1000-8000-00805f9b34fb`, e mostra pacotes brutos em hex e quadros FitCloudPro L1/L2 decodificados por `--duration` segundos. Use `--ack` para confirmar quadros de dados decodificados.
+- **send-frame**: monta um pacote L2 FitCloudPro a partir de `--cmd`, `--key` e `--value`, envolve em um quadro L1 com CRC-16/ARC e escreve no canal de comandos. Use `--listen` para capturar respostas e `--ack` para confirmá-las.
 - **write**: envia `--data` em hex para uma característica, por padrão `0000ff02-0000-1000-8000-00805f9b34fb`. Use `--without-response` para forçar escrita sem resposta e `--listen` para capturar respostas. O comando recusa características de OTA e DFU, a menos que `--allow-unsafe` seja usado.
 - **--json**: mostra o resultado em JSON em vez de texto.
 - **--timeout**: define a duração da busca em segundos.
+- **--include-sensitive**: inclui valores de endereço de dispositivo em uma leitura de todas.
 - **OPENBLAZE_LOG**: define o filtro de log, por exemplo `OPENBLAZE_LOG=debug`.
 - **Aplicativo desktop**: busca, conecta, mostra nomes GATT conhecidos e lê características com leitura.
 
@@ -128,7 +149,7 @@ cargo run -p openblaze-gui
 OpenBlaze/
 ├── crates/
 │   ├── openblaze-core/   # modelos, enquadramento do protocolo, trait de transporte
-│   ├── openblaze-cli/    # comandos scan, inspect, read, monitor e write
+│   ├── openblaze-cli/    # comandos scan, inspect, read, monitor, write e send-frame
 │   └── openblaze-gui/    # aplicativo desktop
 ├── docs/                 # arquitetura, notas do protocolo, estado
 ├── AGENTS.md             # convenções do projeto
@@ -137,9 +158,9 @@ OpenBlaze/
 
 ## Como funciona
 
-O `openblaze-core` mantém os modelos de dispositivo, o codec de quadros FitCloudPro e o trait `BleTransport`. O trait esconde a pilha BLE da plataforma, então os testes usam um mock determinístico. O `openblaze-core` também fornece a implementação com `btleplug` atrás da feature `ble`. O `openblaze-cli` e o `openblaze-gui` usam a mesma API, então a busca e a inspeção funcionam do mesmo jeito nos dois.
+O `openblaze-core` mantém os modelos de dispositivo, o codec FitCloudPro L1/L2, o cliente de sessão e o trait `BleTransport`. O trait esconde a pilha BLE da plataforma, então os testes usam um mock determinístico. O `openblaze-core` também fornece a implementação com `btleplug` atrás da feature `ble`. O `openblaze-cli` e o `openblaze-gui` usam a mesma API, então a busca, a inspeção e a decodificação de quadros funcionam do mesmo jeito nos dois.
 
-O dump GATT é a base do trabalho de protocolo. Ele mostra quais serviços o relógio expõe, quais características aceitam escrita e quais enviam notificações.
+O dump GATT é a base do trabalho de protocolo. Ele mostra quais serviços o relógio expõe, quais características aceitam escrita e quais enviam notificações. O monitor remonta o cabeçalho L1 de 8 bytes e o payload L2 a partir de notificações BLE separadas.
 
 ## Solução de problemas
 

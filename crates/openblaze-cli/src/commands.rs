@@ -2,13 +2,14 @@
 
 use std::time::Duration;
 
-use openblaze_core::protocol::gatt::{self, FITCLOUD_NOTIFY};
+use openblaze_core::protocol::gatt::{self, FITCLOUD_NOTIFY, FITCLOUD_WRITE};
 use openblaze_core::{
-    BleTransport, BtleplugTransport, DeviceInfo, Error, GattProfile, Notification, Result,
-    ScanFilter, Uuid, WriteMode, collect_notifications, format_hex_bytes, parse_hex_bytes,
+    BleTransport, BtleplugTransport, DecodedWatchFrame, DeviceInfo, Error, FitCloudSession,
+    GattProfile, L1Frame, L2Packet, Notification, Result, ScanFilter, Uuid, WriteMode,
+    collect_notifications, format_hex_bytes, parse_hex_bytes,
 };
 
-use crate::cli::{Command, InspectArgs, MonitorArgs, ReadArgs, WriteArgs};
+use crate::cli::{Command, InspectArgs, MonitorArgs, ReadArgs, SendFrameArgs, WriteArgs};
 use crate::output::{NotificationValue, ReadValue};
 
 /// Runs a parsed command.
@@ -19,6 +20,7 @@ pub async fn run(command: Command) -> Result<()> {
         Command::Read(args) => read(args).await,
         Command::Monitor(args) => monitor(args).await,
         Command::Write(args) => write(args).await,
+        Command::SendFrame(args) => send_frame(args).await,
     }
 }
 
@@ -77,6 +79,7 @@ async fn read(args: ReadArgs) -> Result<()> {
         &profile,
         args.characteristic.as_deref(),
         args.all_readable,
+        args.include_sensitive,
     )
     .await;
     transport.disconnect().await?;
@@ -117,30 +120,58 @@ async fn monitor(args: MonitorArgs) -> Result<()> {
         Some(_) => {}
     }
 
-    let result: Result<Vec<Notification>> = async {
-        transport.subscribe(characteristic).await?;
+    let mut session = FitCloudSession::new(&transport);
+    let collected: Result<Vec<Notification>> = async {
+        session.subscribe().await?;
         eprintln!(
             "Listening on {characteristic} for {} second(s)...",
             args.duration
         );
-        let stream = transport.notifications().await?;
-        let notifications =
-            collect_notifications(stream, Duration::from_secs(args.duration)).await?;
-        let _ = transport.unsubscribe(characteristic).await;
-        Ok(notifications)
+        let stream = session.notifications().await?;
+        collect_notifications(stream, Duration::from_secs(args.duration)).await
     }
     .await;
+
+    let notifications = match collected {
+        Ok(notifications) => notifications,
+        Err(error) => {
+            let _ = session.unsubscribe().await;
+            let _ = transport.disconnect().await;
+            return Err(error);
+        }
+    };
+
+    let mut frames = Vec::new();
+    let mut acks_sent = 0;
+    if characteristic == FITCLOUD_NOTIFY {
+        for notification in &notifications {
+            match session.push_chunk(&notification.value) {
+                Ok(Some(frame)) => {
+                    let sequence = frame.sequence;
+                    let is_data = !frame.flags.is_ack() && !frame.flags.is_error();
+                    frames.push(DecodedWatchFrame::from_l1(frame));
+                    if args.ack && is_data {
+                        session.send_ack(sequence).await?;
+                        acks_sent += 1;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("L1 reassembly error: {error}"),
+            }
+        }
+    }
+
+    let _ = session.unsubscribe().await;
     transport.disconnect().await?;
-    let notifications = result?;
     let values: Vec<NotificationValue> = notifications
         .iter()
         .map(NotificationValue::from_notification)
         .collect();
 
     if args.json {
-        crate::output::monitor_json(&device, characteristic, &values)
+        crate::output::monitor_json(&device, characteristic, &values, &frames, acks_sent)
     } else {
-        crate::output::monitor_text(characteristic, &values);
+        crate::output::monitor_text(characteristic, &values, &frames, acks_sent);
         Ok(())
     }
 }
@@ -222,6 +253,118 @@ async fn write(args: WriteArgs) -> Result<()> {
     }
 }
 
+async fn send_frame(args: SendFrameArgs) -> Result<()> {
+    if args.ack && args.listen.is_none() {
+        return Err(Error::Protocol(
+            "--ack requires --listen so responses can be acknowledged".to_string(),
+        ));
+    }
+
+    let packet = build_packet(&args.cmd, &args.key, args.value.as_deref())?;
+    let transport = BtleplugTransport::new().await?;
+    let (device, profile) = scan_and_connect(
+        &transport,
+        args.target.address.as_deref(),
+        args.target.name.as_deref(),
+        args.target.min_rssi,
+        args.target.timeout,
+    )
+    .await?;
+
+    if profile.characteristic(FITCLOUD_WRITE).is_none() {
+        transport.disconnect().await?;
+        return Err(Error::CharacteristicNotFound(FITCLOUD_WRITE));
+    }
+
+    let mut session = FitCloudSession::new(&transport);
+    let result = send_frame_flow(&mut session, &packet, args.listen, args.ack).await;
+    transport.disconnect().await?;
+    let (sequence, responses, acks_sent) = result?;
+    let frame = format_hex_bytes(&L1Frame::new(sequence, packet.encode()?).encode()?);
+
+    if args.json {
+        crate::output::send_frame_json(&device, sequence, &frame, &packet, &responses, acks_sent)
+    } else {
+        crate::output::send_frame_text(&device, sequence, &frame, &packet, &responses, acks_sent);
+        Ok(())
+    }
+}
+
+async fn send_frame_flow<T: BleTransport + ?Sized>(
+    session: &mut FitCloudSession<'_, T>,
+    packet: &L2Packet,
+    listen: Option<u64>,
+    ack: bool,
+) -> Result<(u16, Vec<DecodedWatchFrame>, usize)> {
+    let Some(seconds) = listen else {
+        let sequence = session.send_packet(packet).await?;
+        return Ok((sequence, Vec::new(), 0));
+    };
+
+    session.subscribe().await?;
+    let stream = session.notifications().await?;
+    let sequence = match session.send_packet(packet).await {
+        Ok(sequence) => sequence,
+        Err(error) => {
+            let _ = session.unsubscribe().await;
+            return Err(error);
+        }
+    };
+
+    let notifications = match collect_notifications(stream, Duration::from_secs(seconds)).await {
+        Ok(notifications) => notifications,
+        Err(error) => {
+            let _ = session.unsubscribe().await;
+            return Err(error);
+        }
+    };
+
+    let mut frames = Vec::new();
+    let mut acks_sent = 0;
+    for notification in &notifications {
+        if notification.characteristic != FITCLOUD_NOTIFY {
+            continue;
+        }
+        match session.push_chunk(&notification.value) {
+            Ok(Some(frame)) => {
+                let received_sequence = frame.sequence;
+                let is_data = !frame.flags.is_ack() && !frame.flags.is_error();
+                frames.push(DecodedWatchFrame::from_l1(frame));
+                if ack && is_data {
+                    session.send_ack(received_sequence).await?;
+                    acks_sent += 1;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("L1 reassembly error: {error}"),
+        }
+    }
+    let _ = session.unsubscribe().await;
+
+    Ok((sequence, frames, acks_sent))
+}
+
+fn build_packet(command: &str, key: &str, value: Option<&str>) -> Result<L2Packet> {
+    let command = parse_hex_byte(command)?;
+    let key = parse_hex_byte(key)?;
+    let value = match value {
+        Some(value) => parse_hex_bytes(value)?,
+        None => Vec::new(),
+    };
+    Ok(L2Packet::single(command, key, value))
+}
+
+fn parse_hex_byte(input: &str) -> Result<u8> {
+    let bytes = parse_hex_bytes(input)?;
+    match bytes.as_slice() {
+        [byte] => Ok(*byte),
+        _ => Err(Error::Protocol(format!(
+            "expected one hex byte, got {} byte(s)",
+            bytes.len()
+        ))),
+    }
+}
+
 async fn scan_and_connect<T: BleTransport>(
     transport: &T,
     address: Option<&str>,
@@ -252,6 +395,7 @@ async fn read_values<T: BleTransport>(
     profile: &GattProfile,
     characteristic: Option<&str>,
     all_readable: bool,
+    include_sensitive: bool,
 ) -> Result<Vec<ReadValue>> {
     if let Some(input) = characteristic {
         let uuid = parse_characteristic(input)?;
@@ -277,6 +421,9 @@ async fn read_values<T: BleTransport>(
     for service in &profile.services {
         for characteristic in &service.characteristics {
             if !characteristic.properties.read {
+                continue;
+            }
+            if !include_sensitive && gatt::is_sensitive_characteristic(characteristic.uuid) {
                 continue;
             }
             match read_one(transport, characteristic.uuid).await {
@@ -412,6 +559,48 @@ mod tests {
         }
     }
 
+    fn command_profile() -> GattProfile {
+        GattProfile {
+            services: vec![GattService {
+                uuid: gatt::FITCLOUD_SERVICE,
+                characteristics: vec![
+                    GattCharacteristic {
+                        uuid: gatt::FITCLOUD_WRITE,
+                        properties: GattProperties {
+                            write: true,
+                            ..GattProperties::default()
+                        },
+                        descriptors: Vec::new(),
+                    },
+                    GattCharacteristic {
+                        uuid: gatt::FITCLOUD_NOTIFY,
+                        properties: GattProperties {
+                            notify: true,
+                            ..GattProperties::default()
+                        },
+                        descriptors: Vec::new(),
+                    },
+                    GattCharacteristic {
+                        uuid: gatt::FITCLOUD_META,
+                        properties: GattProperties {
+                            read: true,
+                            ..GattProperties::default()
+                        },
+                        descriptors: Vec::new(),
+                    },
+                    GattCharacteristic {
+                        uuid: gatt::REALTEK_INFO_FFD2,
+                        properties: GattProperties {
+                            read: true,
+                            ..GattProperties::default()
+                        },
+                        descriptors: Vec::new(),
+                    },
+                ],
+            }],
+        }
+    }
+
     #[test]
     fn selects_unique_address() {
         let devices = vec![device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF")];
@@ -514,6 +703,83 @@ mod tests {
                 vec![0x01],
                 WriteMode::WithoutResponse
             )]
+        );
+    }
+
+    #[test]
+    fn build_packet_parses_single_byte_fields() {
+        let packet = build_packet("07", "03", Some("02")).expect("packet");
+        assert_eq!(packet.command, 0x07);
+        assert_eq!(packet.version, 0);
+        assert_eq!(packet.entries[0].key, 0x03);
+        assert_eq!(packet.entries[0].value, vec![0x02]);
+
+        let empty = build_packet("02", "3c", None).expect("packet");
+        assert_eq!(empty.command, 0x02);
+        assert_eq!(empty.entries[0].key, 0x3C);
+        assert!(empty.entries[0].value.is_empty());
+    }
+
+    #[test]
+    fn build_packet_rejects_multi_byte_fields() {
+        assert!(build_packet("0708", "03", None).is_err());
+        assert!(build_packet("07", "0304", None).is_err());
+        assert!(build_packet("07", "03", Some("GG")).is_err());
+    }
+
+    #[tokio::test]
+    async fn send_frame_flow_writes_to_command_characteristic() {
+        let transport = MockTransport::new(
+            vec![device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF")],
+            command_profile(),
+        );
+        transport
+            .connect("id-AA:BB:CC:DD:EE:FF".to_string())
+            .await
+            .expect("connect");
+        let mut session = FitCloudSession::new(&transport);
+        let packet = build_packet("07", "03", Some("02")).expect("packet");
+
+        let (sequence, responses, acks_sent) = send_frame_flow(&mut session, &packet, None, false)
+            .await
+            .expect("send");
+
+        assert_eq!(sequence, 0);
+        assert!(responses.is_empty());
+        assert_eq!(acks_sent, 0);
+        let expected = L1Frame::new(0, packet.encode().expect("packet"))
+            .encode()
+            .expect("frame");
+        assert_eq!(transport.writes(), vec![(gatt::FITCLOUD_WRITE, expected)]);
+    }
+
+    #[tokio::test]
+    async fn all_readable_hides_sensitive_values_by_default() {
+        let profile = command_profile();
+        let transport = MockTransport::new(
+            vec![device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF")],
+            profile.clone(),
+        )
+        .with_read(gatt::FITCLOUD_META, [0x01, 0x02])
+        .with_read(gatt::REALTEK_INFO_FFD2, [0xAA, 0xBB]);
+        transport
+            .connect("id-AA:BB:CC:DD:EE:FF".to_string())
+            .await
+            .expect("connect");
+
+        let visible = read_values(&transport, &profile, None, true, false)
+            .await
+            .expect("read");
+        let visible_uuids: Vec<Uuid> = visible.iter().map(|value| value.uuid).collect();
+        assert_eq!(visible_uuids, vec![gatt::FITCLOUD_META]);
+
+        let all = read_values(&transport, &profile, None, true, true)
+            .await
+            .expect("read");
+        let all_uuids: Vec<Uuid> = all.iter().map(|value| value.uuid).collect();
+        assert_eq!(
+            all_uuids,
+            vec![gatt::FITCLOUD_META, gatt::REALTEK_INFO_FFD2]
         );
     }
 }

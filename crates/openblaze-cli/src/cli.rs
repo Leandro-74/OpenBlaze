@@ -29,6 +29,8 @@ pub enum Command {
     Monitor(MonitorArgs),
     /// Write hex bytes, refusing OTA and DFU characteristics by default.
     Write(WriteArgs),
+    /// Send a FitCloudPro L1/L2 frame and optionally capture responses.
+    SendFrame(SendFrameArgs),
 }
 
 /// Options for `scan`.
@@ -117,6 +119,10 @@ pub struct ReadArgs {
     #[arg(long)]
     pub all_readable: bool,
 
+    /// Include sensitive characteristic values such as device addresses.
+    #[arg(long)]
+    pub include_sensitive: bool,
+
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,
@@ -136,6 +142,10 @@ pub struct MonitorArgs {
     /// How long to listen, in seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=3600))]
     pub duration: u64,
+
+    /// Send an L1 ACK for each decoded data frame.
+    #[arg(long)]
+    pub ack: bool,
 
     /// Print the result as JSON.
     #[arg(long)]
@@ -168,6 +178,38 @@ pub struct WriteArgs {
     /// Allow writing to OTA and DFU characteristics.
     #[arg(long)]
     pub allow_unsafe: bool,
+
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Options for `send-frame`.
+#[derive(Debug, Args)]
+pub struct SendFrameArgs {
+    /// Connection target.
+    #[command(flatten)]
+    pub target: TargetArgs,
+
+    /// L2 command byte as hexadecimal.
+    #[arg(long, value_name = "HEX")]
+    pub cmd: String,
+
+    /// L2 entry key as hexadecimal.
+    #[arg(long, value_name = "HEX")]
+    pub key: String,
+
+    /// L2 entry value as hexadecimal. Defaults to empty.
+    #[arg(long, value_name = "HEX")]
+    pub value: Option<String>,
+
+    /// Listen for responses after sending, in seconds.
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=120))]
+    pub listen: Option<u64>,
+
+    /// Send an L1 ACK for each decoded response frame.
+    #[arg(long)]
+    pub ack: bool,
 
     /// Print the result as JSON.
     #[arg(long)]
@@ -288,6 +330,7 @@ mod tests {
             Some("0000fea1-0000-1000-8000-00805f9b34fb")
         );
         assert!(!args.all_readable);
+        assert!(!args.include_sensitive);
         assert!(!args.json);
     }
 
@@ -345,6 +388,7 @@ mod tests {
         };
         assert_eq!(args.characteristic, DEFAULT_NOTIFY_CHARACTERISTIC);
         assert_eq!(args.duration, 10);
+        assert!(!args.ack);
         assert!(!args.json);
     }
 
@@ -391,6 +435,65 @@ mod tests {
     #[test]
     fn write_requires_a_target() {
         assert!(Cli::try_parse_from(["openblaze", "write", "--data", "AABB"]).is_err());
+    }
+
+    #[test]
+    fn send_frame_accepts_options() {
+        let cli = Cli::try_parse_from([
+            "openblaze",
+            "send-frame",
+            "--name",
+            "gtr",
+            "--cmd",
+            "07",
+            "--key",
+            "03",
+            "--value",
+            "02",
+            "--listen",
+            "3",
+            "--ack",
+            "--json",
+        ])
+        .expect("send-frame should parse");
+        let Command::SendFrame(args) = cli.command else {
+            panic!("expected send-frame command");
+        };
+        assert_eq!(args.cmd, "07");
+        assert_eq!(args.key, "03");
+        assert_eq!(args.value.as_deref(), Some("02"));
+        assert_eq!(args.listen, Some(3));
+        assert!(args.ack);
+        assert!(args.json);
+    }
+
+    #[test]
+    fn send_frame_requires_cmd_and_key() {
+        assert!(
+            Cli::try_parse_from(["openblaze", "send-frame", "--name", "gtr", "--key", "03"])
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["openblaze", "send-frame", "--name", "gtr", "--cmd", "07"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn read_accepts_include_sensitive() {
+        let cli = Cli::try_parse_from([
+            "openblaze",
+            "read",
+            "--name",
+            "gtr",
+            "--all-readable",
+            "--include-sensitive",
+        ])
+        .expect("read should parse");
+        let Command::Read(args) = cli.command else {
+            panic!("expected read command");
+        };
+        assert!(args.include_sensitive);
     }
 
     #[test]

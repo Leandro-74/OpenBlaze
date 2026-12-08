@@ -1,9 +1,9 @@
 //! Text and JSON rendering.
 
-use openblaze_core::protocol::gatt::{WECHAT_PEDOMETER, describe_characteristic};
+use openblaze_core::protocol::gatt::{FITCLOUD_NOTIFY, WECHAT_PEDOMETER, describe_characteristic};
 use openblaze_core::{
-    DeviceInfo, Error, GattProfile, Notification, Pedometer, Result, Uuid, format_hex_bytes,
-    parse_pedometer, printable_preview,
+    DecodedWatchFrame, DeviceInfo, Error, GattProfile, L2Packet, Notification, Pedometer, Result,
+    Uuid, format_hex_bytes, parse_pedometer, printable_preview,
 };
 use serde::Serialize;
 
@@ -25,6 +25,18 @@ struct MonitorReport<'a> {
     characteristic: Uuid,
     name: Option<String>,
     notifications: &'a [NotificationValue],
+    frames: &'a [DecodedWatchFrame],
+    acks_sent: usize,
+}
+
+#[derive(Serialize)]
+struct SendFrameReport<'a> {
+    device: &'a DeviceInfo,
+    sequence: u16,
+    frame: String,
+    packet: &'a L2Packet,
+    responses: &'a [DecodedWatchFrame],
+    acks_sent: usize,
 }
 
 #[derive(Serialize)]
@@ -217,16 +229,35 @@ pub fn read_json(device: &DeviceInfo, values: &[ReadValue]) -> Result<()> {
 }
 
 /// Prints monitor results as text.
-pub fn monitor_text(characteristic: Uuid, notifications: &[NotificationValue]) {
+pub fn monitor_text(
+    characteristic: Uuid,
+    notifications: &[NotificationValue],
+    frames: &[DecodedWatchFrame],
+    acks_sent: usize,
+) {
     let name = describe_characteristic(characteristic).unwrap_or("unknown characteristic");
     if notifications.is_empty() {
         println!("No notifications received from {characteristic} ({name}).");
-        return;
+    } else {
+        println!("Notifications from {characteristic} ({name}):");
+        for line in notification_lines(notifications) {
+            println!("{line}");
+        }
     }
 
-    println!("Notifications from {characteristic} ({name}):");
-    for line in notification_lines(notifications) {
-        println!("{line}");
+    if characteristic == FITCLOUD_NOTIFY {
+        if frames.is_empty() {
+            println!("No complete L1 frames decoded.");
+        } else {
+            println!("Decoded frames:");
+            for frame in frames {
+                println!("{}", decoded_frame_text(frame));
+            }
+        }
+    }
+
+    if acks_sent > 0 {
+        println!("ACKs sent: {acks_sent}");
     }
 }
 
@@ -235,12 +266,104 @@ pub fn monitor_json(
     device: &DeviceInfo,
     characteristic: Uuid,
     notifications: &[NotificationValue],
+    frames: &[DecodedWatchFrame],
+    acks_sent: usize,
 ) -> Result<()> {
     let report = MonitorReport {
         device,
         characteristic,
         name: describe_characteristic(characteristic).map(str::to_string),
         notifications,
+        frames,
+        acks_sent,
+    };
+    let json = serde_json::to_string_pretty(&report).map_err(serialization_error)?;
+    println!("{json}");
+    Ok(())
+}
+
+/// Renders one decoded L1/L2 frame as text.
+#[must_use]
+pub fn decoded_frame_text(frame: &DecodedWatchFrame) -> String {
+    let kind = if frame.flags.is_ack() {
+        "ACK"
+    } else if frame.flags.is_error() {
+        "ERR"
+    } else {
+        "DATA"
+    };
+    let mut text = format!(
+        "L1 seq={} {kind} payload={}",
+        frame.sequence,
+        format_hex_bytes(&frame.payload)
+    );
+
+    if let (Some(command), Some(version)) = (frame.command, frame.version) {
+        text.push_str(&format!(" command=0x{command:02X} version={version}"));
+        for entry in &frame.entries {
+            text.push_str(&format!(
+                " key=0x{:02X} value={}",
+                entry.key,
+                format_hex_bytes(&entry.value)
+            ));
+        }
+        if let Some(event) = &frame.event {
+            text.push_str(&format!(" event={}", event.label()));
+        }
+    }
+
+    if let Some(error) = &frame.error {
+        text.push_str(&format!(" error={error}"));
+    }
+
+    text
+}
+
+/// Prints a sent frame and its responses as text.
+pub fn send_frame_text(
+    device: &DeviceInfo,
+    sequence: u16,
+    frame: &str,
+    packet: &L2Packet,
+    responses: &[DecodedWatchFrame],
+    acks_sent: usize,
+) {
+    println!("Device: {} ({})", device.display_name(), device.address);
+    println!("Sent L1 seq={sequence}: {frame}");
+    println!(
+        "L2 command=0x{:02X} version={} entries={}",
+        packet.command,
+        packet.version,
+        packet.entries.len()
+    );
+
+    if !responses.is_empty() {
+        println!("Responses:");
+        for response in responses {
+            println!("{}", decoded_frame_text(response));
+        }
+    }
+    if acks_sent > 0 {
+        println!("ACKs sent: {acks_sent}");
+    }
+}
+
+/// Prints a sent frame and its responses as JSON.
+pub fn send_frame_json(
+    device: &DeviceInfo,
+    sequence: u16,
+    frame: &str,
+    packet: &L2Packet,
+    responses: &[DecodedWatchFrame],
+    acks_sent: usize,
+) -> Result<()> {
+    let report = SendFrameReport {
+        device,
+        sequence,
+        frame: frame.to_string(),
+        packet,
+        responses,
+        acks_sent,
     };
     let json = serde_json::to_string_pretty(&report).map_err(serialization_error)?;
     println!("{json}");
@@ -315,6 +438,7 @@ fn serialization_error(error: serde_json::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openblaze_core::L1Frame;
 
     #[test]
     fn read_value_decodes_pedometer() {
@@ -352,5 +476,22 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("WeChat pedometer"));
         assert!(lines[0].contains("01 01 00 00"));
+    }
+
+    #[test]
+    fn decoded_frame_text_includes_command_and_event() {
+        let decoded =
+            DecodedWatchFrame::from_l1(L1Frame::new(0, [0x07, 0x00, 0x03, 0x00, 0x01, 0x02]));
+        let text = decoded_frame_text(&decoded);
+        assert!(text.contains("DATA"));
+        assert!(text.contains("command=0x07"));
+        assert!(text.contains("media control 0x02"));
+    }
+
+    #[test]
+    fn decoded_frame_text_marks_ack() {
+        let text = decoded_frame_text(&DecodedWatchFrame::from_l1(L1Frame::ack(4)));
+        assert!(text.contains("ACK"));
+        assert!(text.contains("seq=4"));
     }
 }
