@@ -18,9 +18,9 @@ The RTL8763EW matters for watchface and firmware work. Realtek variants do not s
 
 ## Status
 
-The GATT profile below was observed on a physical Zeblaze GTR 3 Pro on 2026-12-07 with `openblaze-cli inspect --name "GTR 3 Pro" --timeout 8 --json` on Windows. The device address is deliberately omitted and must never be committed. Use a fictitious placeholder such as `AA:BB:CC:DD:EE:FF` in examples.
+The GATT profile and the L1/L2 framing below were observed on a physical Zeblaze GTR 3 Pro on 2026-12-08 with `openblaze-cli` on Windows. The observation used `read --all-readable`, `monitor` on `0000ff03-0000-1000-8000-00805f9b34fb`, and live watch events. The device address is deliberately omitted and must never be committed. Use a fictitious placeholder such as `AA:BB:CC:DD:EE:FF` in examples.
 
-The FitCloudPro frame envelope remains provisional. It is implemented in `openblaze-core` so the codec and its tests can evolve in one place. Traffic captures are still needed before the command layer can be written.
+No personal health measurement from the watch is recorded in this repository.
 
 ## Observed GATT profile
 
@@ -39,8 +39,8 @@ The watch exposes six services. Service UUIDs use the Realtek base `3c17-d293-8e
 
 | Characteristic UUID | Properties | Descriptors | Role |
 | --- | --- | --- | --- |
-| `0000ff02-0000-1000-8000-00805f9b34fb` | write | none | Command write channel. |
-| `0000ff03-0000-1000-8000-00805f9b34fb` | read, write-without-response, notify | `2902` | Response and notification channel. |
+| `0000ff02-0000-1000-8000-00805f9b34fb` | write | none | L1 frame write channel. |
+| `0000ff03-0000-1000-8000-00805f9b34fb` | read, write-without-response, notify | `2902` | L1 frame notification channel. |
 | `0000ff04-0000-1000-8000-00805f9b34fb` | read, write | none | Metadata channel. |
 
 ### Realtek vendor information and OTA entry
@@ -48,14 +48,14 @@ The watch exposes six services. Service UUIDs use the Realtek base `3c17-d293-8e
 | Characteristic UUID | Properties | Role |
 | --- | --- | --- |
 | `0000ffd1-0000-1000-8000-00805f9b34fb` | write-without-response | OTA entry. Do not write without a verified firmware flow. |
-| `0000ffd2-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
-| `0000ffd3-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
-| `0000ffd4-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
-| `0000ffe0-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
+| `0000ffd2-0000-1000-8000-00805f9b34fb` | read | Realtek device address. Treat the value as sensitive. |
+| `0000ffd3-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. Read fails on Windows UWP. |
+| `0000ffd4-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. Read fails on Windows UWP. |
+| `0000ffe0-0000-1000-8000-00805f9b34fb` | read | Realtek image version and size table. |
 | `0000ffe1-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
 | `0000fff1-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
 | `0000fff3-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
-| `0000fff4-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
+| `0000fff4-0000-1000-8000-00805f9b34fb` | read | Realtek image version and size table. |
 | `0000fff5-0000-1000-8000-00805f9b34fb` | read | Vendor metadata. |
 
 ### Realtek DFU and bulk transfer
@@ -69,8 +69,8 @@ The watch exposes six services. Service UUIDs use the Realtek base `3c17-d293-8e
 
 | Characteristic UUID | Properties | Descriptors | Role |
 | --- | --- | --- | --- |
-| `0000fea1-0000-1000-8000-00805f9b34fb` | read, notify | `2902` | Pedometer measurement. |
-| `0000fec9-0000-1000-8000-00805f9b34fb` | read | none | Device address in the WeChat protocol. Treat the value as sensitive. |
+| `0000fea1-0000-1000-8000-00805f9b34fb` | read, notify | `2902` | Pedometer measurement. Confirmed on this device with flags `0x07`. |
+| `0000fec9-0000-1000-8000-00805f9b34fb` | read | none | WeChat device address. Treat the value as sensitive. |
 
 ### Generic Access and Generic Attribute
 
@@ -86,6 +86,74 @@ The watch exposes six services. Service UUIDs use the Realtek base `3c17-d293-8e
 ### Absent services
 
 The watch does **not** expose the Bluetooth SIG Device Information service (`0x180A`) or the Battery service (`0x180F`). Do not assume battery or firmware data is available through those standard services.
+
+### Read findings
+
+- `0xFFD2` returns the Realtek device address. The repository must never include that value.
+- `0xFEC9` returns the WeChat device address. The repository must never include that value.
+- `0xFEA1` returns the WeChat pedometer payload. The physical watch reports all three optional fields (flags `0x07`).
+- `0xFF03`, `0xFFD3`, and `0xFFD4` return a GATT read error on Windows UWP. These are notification or protected characteristics; use `monitor` instead of `read`.
+- `0xFFE0` and `0xFFF4` expose Realtek image version and size tables.
+
+## L1 frame (confirmed)
+
+The watch sends the 8-byte L1 header in one BLE notification and the L2 payload in one or more following notifications. All multi-byte integers are big-endian.
+
+| Offset | Size | Field | Rule |
+| --- | --- | --- | --- |
+| 0 | 1 | Magic | `0xAB` |
+| 1 | 1 | Flags | `0x00` for a data frame; bit 4 (`0x10`) = ACK; bit 5 (`0x20`) = ERR; bits 0..3 = version (`0x00`) |
+| 2..3 | 2 | Payload length | `u16` big-endian, length of the L2 payload |
+| 4..5 | 2 | CRC | CRC-16/ARC of the L2 payload, big-endian |
+| 6..7 | 2 | Sequence ID | `u16` big-endian, incremented for each packet |
+| 8..8+N | N | Payload | L2 packet |
+
+CRC-16/ARC parameters:
+
+- polynomial `0x8005`
+- initial value `0x0000`
+- input reflected and output reflected
+- final XOR `0x0000`
+
+The checksum covers only the L2 payload, not the header. An ACK or ERR header with no payload carries CRC `0x0000`.
+
+### Captured L1 vectors
+
+The following L2 payloads and checksums were observed in the notification stream. They are protocol events, not health data.
+
+| L2 payload | CRC | Sequence |
+| --- | --- | --- |
+| `07 00 03 00 01 02` | `A2 81` | `00 00` |
+| `07 00 03 00 01 03` | `62 40` | `00 01` |
+| `07 00 03 00 01 04` | `A0 01` | `00 02` |
+| `07 00 03 00 01 06` | `61 80` | `00 03` |
+| `07 00 03 00 01 05` | `60 C0` | `00 04` through `00 07` |
+| `02 00 3C 00 00` | `CC B9` | `00 08` through `00 09` |
+
+## L2 packet
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | Command |
+| 1 | 1 | Version |
+| 2.. | variable | One or more key-value entries |
+
+Each entry has:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | Key |
+| 1..2 | 2 | Value length, `u16` big-endian |
+| 3..3+length | length | Value |
+
+Observed events from the watch to the host:
+
+| Command | Version | Key | Value | Meaning |
+| --- | --- | --- | --- | --- |
+| `0x07` | `0x00` | `0x03` | 1 byte (`0x02` through `0x06`) | Media control pressed on the watch. |
+| `0x02` | `0x00` | `0x3C` | empty | Device event, observed as a find-phone request. |
+
+The exact meaning of each media action byte is not confirmed. The decoder keeps the raw action byte.
 
 ## WeChat pedometer payload
 
@@ -104,36 +172,13 @@ Flag values:
 - `0x02`: distance follows the steps field.
 - `0x04`: calories follow the distance field when present, or the steps field otherwise.
 
-Example: `01 10 27 00` decodes to 10,000 steps. This example comes from the public protocol description; it is not a capture from this watch. The parser in `openblaze-core` uses this layout and is covered by deterministic tests.
-
-## Frame envelope (provisional)
-
-All multi-byte integers are little-endian.
-
-| Offset | Size | Field | Value |
-| --- | --- | --- | --- |
-| 0 | 1 | Magic first byte | `0xA5` |
-| 1 | 1 | Magic second byte | `0x5A` |
-| 2 | 1 | Version | `0x01` |
-| 3 | 1 | Command | Command identifier. |
-| 4 | 1 | Sequence | Sender sequence number, wraps at 255. |
-| 5 | 2 | Payload length | Number of payload bytes. |
-| 7 | n | Payload | Command data. |
-| 7 + n | 1 | Checksum | Sum of bytes from offset 2 to the end of the payload, modulo 256. |
-
-Limits:
-
-- Maximum payload length: 512 bytes.
-- A frame with an unknown version, a short buffer, a bad magic, or a bad checksum is rejected.
-- The decoder does not resynchronize on garbage input; callers discard the buffer and reconnect.
-
-The envelope is intentionally simple. The real vendor protocol may use a different magic, a different checksum, or a length that includes the header. Captured traffic will decide.
+The layout is confirmed on this device. No actual health measurement is recorded here. The parser in `openblaze-core` is covered by deterministic tests.
 
 ## Open questions
 
-- Whether the watch fragments messages above the negotiated MTU.
-- The command identifier space and the meaning of each payload.
-- Whether the checksum is a sum, a CRC, or a vendor-specific value.
+- The meaning of each media control action byte.
+- The command identifier space beyond the two observed events.
+- How the watch requests acknowledgements and how retransmission works.
 - The authentication or pairing sequence, if any.
 - The meaning of the Realtek vendor metadata characteristics.
 - Watchface and firmware update framing for the RTL8763EW.
@@ -142,13 +187,12 @@ The envelope is intentionally simple. The real vendor protocol may use a differe
 
 1. Run `openblaze-cli scan --name GTR` and confirm the watch appears with its advertised name.
 2. Run `openblaze-cli inspect --name "GTR 3 Pro"` and save the output. Do not commit the device address.
-3. Enable notifications on the notify characteristic in a controlled test.
-4. Trigger one action in the official app at a time and record the bytes.
+3. Run `openblaze-cli monitor --name "GTR 3 Pro"` and trigger one watch action at a time.
+4. Compare decoded L1/L2 frames with the action that was triggered.
 5. Add confirmed findings to this document, with the date and the device firmware version.
 
 ## Known limitations
 
-- The codec covers the envelope only. It does not interpret commands.
-- The pedometer layout is documented from the public WeChat protocol, not from a capture of this watch.
-- Captures from the official app are needed before the command layer can be written.
+- Media action names are not mapped yet; the raw byte is preserved.
+- Captures from the official app are still needed for the command space.
 - The project does not claim compatibility with other models until their dumps are collected.
