@@ -12,6 +12,7 @@ pub mod desktop;
 pub mod error;
 pub mod model;
 pub mod protocol;
+pub mod storage;
 pub mod transport;
 
 pub use desktop::{DesktopController, MockDesktopController, SystemDesktopController};
@@ -28,6 +29,10 @@ pub use protocol::{
     DecodedWatchFrame, FitCloudSession, L1Flags, L1Frame, L1Reassembler, L2Entry, L2Packet,
     MediaAction, Pedometer, WatchEvent, crc16_arc, format_hex_bytes, parse_hex_bytes,
     parse_pedometer, printable_preview,
+};
+pub use storage::{
+    HEALTH_FILE_NAME, HealthSnapshot, HealthStore, HealthSummary, default_health_store_path,
+    export_csv, export_json, now_unix_secs,
 };
 pub use transport::mock::MockTransport;
 pub use transport::{BleTransport, NotificationStream, TransportFuture, WriteMode};

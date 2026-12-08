@@ -42,6 +42,10 @@ pub enum Error {
     #[error("protocol error: {0}")]
     Protocol(String),
 
+    /// Local health history storage failed.
+    #[error("storage error: {0}")]
+    Storage(String),
+
     /// The transport was closed or an internal lock was poisoned.
     #[error("transport closed")]
     Closed,

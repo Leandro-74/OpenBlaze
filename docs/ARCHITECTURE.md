@@ -75,6 +75,17 @@ Methods return boxed futures so the trait stays object safe and can be used as a
 
 `btleplug` provides the platform implementation in `BtleplugTransport`. On Windows it uses WinRT; on Linux it uses BlueZ through D-Bus. Platform differences stay inside this adapter. The adapter is compiled only with the `ble` feature, which is enabled by default. Building with `--no-default-features` keeps the models, protocol, and mock transport available without any platform BLE dependency.
 
+### Health storage
+
+The `storage` module keeps a local pedometer history without Bluetooth or UI dependencies.
+
+- `HealthSnapshot` stores a Unix timestamp, a device name, steps, and optional distance and calories. It never stores a device address, identifier, or MAC.
+- `HealthStore` persists snapshots as JSON Lines in `health.jsonl`. `append` creates parent directories on demand, `load_all` treats a missing file as empty and skips blank or malformed lines, and `summarize` returns the latest and previous snapshots, the step delta, and the peak step count.
+- `default_health_store_path` uses `OPENBLAZE_DATA_DIR` first, then `LOCALAPPDATA` on Windows or `XDG_DATA_HOME` and `HOME` on Linux. All paths use `std::path::PathBuf`; no separators or absolute user paths are hardcoded.
+- `export_json` and `export_csv` are pure exporters. CSV quotes fields with commas, quotes, or line breaks and renders missing optional values as empty cells.
+
+The storage module compiles with `--no-default-features`. Its tests use unique directories under the system temporary directory and remove them when each test finishes.
+
 ## Data flow
 
 1. A front end creates a transport.

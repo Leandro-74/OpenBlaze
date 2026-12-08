@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DesktopController` with isolated Windows, Linux, and unsupported implementations plus an offline mock controller.
 - Live CLI monitor processing with immediate ACKs, optional desktop control, and a stream wrapper that avoids new front-end dependencies.
 - GUI desktop-media control toggle, named media events, and a visible Find Phone alert, with offline mock-controller tests.
+- Local health snapshot storage with JSON Lines persistence, summaries, and CSV/JSON exporters in `openblaze-core`.
 
 ### Fixed
 
