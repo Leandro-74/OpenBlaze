@@ -19,11 +19,12 @@ pub use model::{
     GattService, Notification, ScanFilter,
 };
 pub use protocol::gatt::{
-    describe_characteristic, describe_service, is_unsafe_write_characteristic,
+    describe_characteristic, describe_service, is_sensitive_characteristic,
+    is_unsafe_write_characteristic,
 };
 pub use protocol::{
-    Frame, MAX_PAYLOAD_LEN, Pedometer, format_hex_bytes, parse_hex_bytes, parse_pedometer,
-    printable_preview,
+    DecodedWatchFrame, L1Flags, L1Frame, L1Reassembler, L2Entry, L2Packet, Pedometer, WatchEvent,
+    crc16_arc, format_hex_bytes, parse_hex_bytes, parse_pedometer, printable_preview,
 };
 pub use transport::mock::MockTransport;
 pub use transport::{BleTransport, TransportFuture, WriteMode};

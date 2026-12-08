@@ -30,13 +30,18 @@ Plain data types: `DeviceInfo`, `GattProfile`, `GattService`, `GattCharacteristi
 
 ### Protocol
 
-A pure codec for FitCloudPro frames. Encoding and decoding are deterministic and have no I/O. Unit tests cover round trips, the maximum payload, and malformed input. The frame envelope is provisional until captures from a real watch confirm it; see [PROTOCOL.md](PROTOCOL.md).
+A pure codec for the confirmed FitCloudPro L1/L2 protocol. Encoding and decoding are deterministic and have no I/O. See [PROTOCOL.md](PROTOCOL.md) for the wire format.
 
-A frame has a two-byte magic, a version, a command, a sequence number, a little-endian payload length, the payload, and a one-byte additive checksum. `Frame::encode` and `Frame::decode` are the only entry points.
+The L1 layer uses an 8-byte big-endian header with magic `0xAB`, flags, payload length, CRC-16/ARC, and sequence ID. The checksum covers only the L2 payload. `L1Frame` encodes and decodes complete frames, while `L1Reassembler` accepts BLE notification chunks in order and emits a frame when the header and payload are complete. Errors reset the reassembler so the next valid header is accepted.
 
-The `protocol::gatt` module records every UUID confirmed on the reference device. `describe_service` and `describe_characteristic` map UUIDs to names, and `is_unsafe_write_characteristic` marks the OTA and DFU channels that must not be written by accident: `0xFFD1`, `0x6387`, and `0x6487`. The CLI write command refuses those UUIDs unless `--allow-unsafe` is passed.
+The L2 layer carries a command byte, a version byte, and key-value entries with 16-bit big-endian lengths. `L2Packet` encodes and decodes packets, `WatchEvent` maps known command-key pairs to media-control and find-phone events, and `DecodedWatchFrame` combines an L1 frame with its decoded L2 packet and event.
+
+`crc16_arc` implements CRC-16/ARC in pure Rust. All six captured CRC vectors and multi-chunk reassembly cases are covered by unit tests.
+
+The `protocol::gatt` module records every UUID confirmed on the reference device. `describe_service` and `describe_characteristic` map UUIDs to names, and `is_unsafe_write_characteristic` marks the OTA and DFU channels that must not be written by accident: `0xFFD1`, `0x6387`, and `0x6487`. `is_sensitive_characteristic` marks `0xFFD2` and `0xFEC9`, whose values reveal device addresses. The CLI write command refuses unsafe UUIDs unless `--allow-unsafe` is passed.
 
 The `protocol::airsync` module parses the WeChat pedometer value: a flag byte, a required 24-bit step count, and optional 24-bit distance and calorie fields. The `protocol::hex` module parses and formats hexadecimal input without an external hex crate and provides a printable UTF-8 preview helper.
+
 
 
 ### Transport

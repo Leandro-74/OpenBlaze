@@ -31,7 +31,7 @@ pub const FITCLOUD_META: Uuid = sig_uuid(0xff04);
 pub const REALTEK_INFO_SERVICE: Uuid = vendor_uuid(0xd0ff);
 /// Realtek OTA entry characteristic. Writing to it can start a firmware update.
 pub const REALTEK_OTA_ENTRY: Uuid = sig_uuid(0xffd1);
-/// Realtek vendor metadata characteristic.
+/// Realtek device address characteristic. The value is sensitive.
 pub const REALTEK_INFO_FFD2: Uuid = sig_uuid(0xffd2);
 /// Realtek vendor metadata characteristic.
 pub const REALTEK_INFO_FFD3: Uuid = sig_uuid(0xffd3);
@@ -117,7 +117,7 @@ pub fn describe_characteristic(uuid: Uuid) -> Option<&'static str> {
     } else if uuid == REALTEK_OTA_ENTRY {
         Some("Realtek OTA entry (do not write)")
     } else if uuid == REALTEK_INFO_FFD2 {
-        Some("Realtek vendor metadata FFD2")
+        Some("Realtek device address (sensitive)")
     } else if uuid == REALTEK_INFO_FFD3 {
         Some("Realtek vendor metadata FFD3")
     } else if uuid == REALTEK_INFO_FFD4 {
@@ -165,6 +165,12 @@ pub fn describe_characteristic(uuid: Uuid) -> Option<&'static str> {
 #[must_use]
 pub fn is_unsafe_write_characteristic(uuid: Uuid) -> bool {
     uuid == REALTEK_OTA_ENTRY || uuid == REALTEK_DFU_WRITE || uuid == REALTEK_DFU_NOTIFY
+}
+
+/// Returns true for characteristics whose values reveal a device address.
+#[must_use]
+pub fn is_sensitive_characteristic(uuid: Uuid) -> bool {
+    uuid == REALTEK_INFO_FFD2 || uuid == WECHAT_DEVICE_ADDRESS
 }
 
 #[cfg(test)]
@@ -250,5 +256,14 @@ mod tests {
         assert!(!is_unsafe_write_characteristic(FITCLOUD_WRITE));
         assert!(!is_unsafe_write_characteristic(FITCLOUD_NOTIFY));
         assert!(!is_unsafe_write_characteristic(WECHAT_PEDOMETER));
+    }
+
+    #[test]
+    fn device_address_characteristics_are_sensitive() {
+        assert!(is_sensitive_characteristic(REALTEK_INFO_FFD2));
+        assert!(is_sensitive_characteristic(WECHAT_DEVICE_ADDRESS));
+        assert!(!is_sensitive_characteristic(FITCLOUD_WRITE));
+        assert!(!is_sensitive_characteristic(WECHAT_PEDOMETER));
+        assert!(!is_sensitive_characteristic(REALTEK_INFO_FFD3));
     }
 }
