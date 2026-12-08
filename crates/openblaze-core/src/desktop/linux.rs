@@ -16,8 +16,11 @@ impl DesktopController for LinuxDesktopController {
             MediaAction::PlayPause => run("playerctl", &["play-pause"]),
             MediaAction::Next => run("playerctl", &["next"]),
             MediaAction::Previous => run("playerctl", &["previous"]),
-            MediaAction::VolumeUp => run_volume("5%+"),
-            MediaAction::VolumeDown => run_volume("5%-"),
+            MediaAction::VolumeUp | MediaAction::VolumeDown => {
+                let (wpctl_delta, pactl_delta) =
+                    volume_deltas(action).expect("volume actions define deltas");
+                run_volume(wpctl_delta, pactl_delta)
+            }
             MediaAction::Unknown(_) => Err(unsupported_action(&action)),
         }
     }
@@ -36,13 +39,25 @@ impl DesktopController for LinuxDesktopController {
     }
 }
 
-fn run_volume(delta: &str) -> Result<()> {
-    let wpctl_error = match run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", delta]) {
+/// Returns the tool-specific volume deltas: `(wpctl, pactl)`.
+fn volume_deltas(action: MediaAction) -> Option<(&'static str, &'static str)> {
+    match action {
+        MediaAction::VolumeUp => Some(("5%+", "+5%")),
+        MediaAction::VolumeDown => Some(("5%-", "-5%")),
+        _ => None,
+    }
+}
+
+fn run_volume(wpctl_delta: &str, pactl_delta: &str) -> Result<()> {
+    let wpctl_error = match run(
+        "wpctl",
+        &["set-volume", "@DEFAULT_AUDIO_SINK@", wpctl_delta],
+    ) {
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
 
-    match run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", delta]) {
+    match run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", pactl_delta]) {
         Ok(()) => Ok(()),
         Err(pactl_error) => Err(Error::Protocol(format!(
             "volume control failed: wpctl: {wpctl_error}; pactl: {pactl_error}"
@@ -72,5 +87,17 @@ fn run(program: &str, arguments: &[&str]) -> Result<()> {
         } else {
             format!("{program} failed: {detail}")
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_deltas_use_tool_specific_sign_order() {
+        assert_eq!(volume_deltas(MediaAction::VolumeUp), Some(("5%+", "+5%")));
+        assert_eq!(volume_deltas(MediaAction::VolumeDown), Some(("5%-", "-5%")));
+        assert_eq!(volume_deltas(MediaAction::PlayPause), None);
     }
 }
