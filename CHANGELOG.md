@@ -33,3 +33,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Corrected the declared minimum supported Rust version to 1.89.
 - Use tool-specific volume delta formats in the Linux desktop controller: `5%+`/`5%-` for `wpctl` and `+5%`/`-5%` for the `pactl` fallback.
+- Acknowledge FitCloudPro data frames in the GUI monitor and ignore retransmitted L1 sequence numbers in both front ends, with automatic CLI acknowledgements when `--control-desktop` is set.

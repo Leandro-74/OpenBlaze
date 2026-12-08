@@ -7,13 +7,14 @@ use std::time::Duration;
 use iced::widget::{Column, button, column, container, row, scrollable, text, text_input};
 use iced::{Element, Length, Task};
 use openblaze_core::protocol::gatt::{
-    FITCLOUD_NOTIFY, WECHAT_PEDOMETER, describe_characteristic, describe_service,
+    FITCLOUD_NOTIFY, FITCLOUD_WRITE, WECHAT_PEDOMETER, describe_characteristic, describe_service,
     is_sensitive_characteristic,
 };
 use openblaze_core::{
     BleTransport, BtleplugTransport, DecodedWatchFrame, DesktopController, DeviceInfo, GattProfile,
-    L1Reassembler, Notification, Pedometer, ScanFilter, SystemDesktopController, Uuid, WatchEvent,
-    collect_notifications, format_hex_bytes, parse_pedometer, printable_preview,
+    L1Frame, L1Reassembler, Notification, Pedometer, ScanFilter, SystemDesktopController, Uuid,
+    WatchEvent, WriteMode, collect_notifications, format_hex_bytes, parse_pedometer,
+    printable_preview,
 };
 
 /// Scan duration used by the application.
@@ -79,6 +80,7 @@ pub struct OpenBlaze {
     frames: Vec<DecodedWatchFrame>,
     desktop_controller: Arc<dyn DesktopController>,
     control_desktop: bool,
+    last_data_sequence: Option<u16>,
     find_phone_alert: bool,
     status: Status,
     connected: bool,
@@ -99,6 +101,7 @@ impl Default for OpenBlaze {
             frames: Vec::new(),
             desktop_controller: Arc::new(SystemDesktopController),
             control_desktop: false,
+            last_data_sequence: None,
             find_phone_alert: false,
             status: Status::default(),
             connected: false,
@@ -191,6 +194,8 @@ pub enum Message {
     MonitorTick(Result<Vec<Notification>, String>),
     /// Unsubscribe finished after stopping the monitor.
     MonitorStopped(Result<(), String>),
+    /// L1 ACK writes finished.
+    AckSent(Result<(), String>),
     /// Toggle desktop media and alert control.
     ToggleDesktopControl,
 }
@@ -288,6 +293,7 @@ impl OpenBlaze {
                 self.monitoring = false;
                 self.reassembler.reset();
                 self.frames.clear();
+                self.last_data_sequence = None;
                 self.find_phone_alert = false;
                 let services = self
                     .profile
@@ -303,6 +309,7 @@ impl OpenBlaze {
                 self.monitoring = false;
                 self.reassembler.reset();
                 self.frames.clear();
+                self.last_data_sequence = None;
                 self.find_phone_alert = false;
                 self.status = Status::Error(error.clone());
                 self.log(format!("Connection failed: {error}"));
@@ -317,6 +324,7 @@ impl OpenBlaze {
                 }
                 self.status = Status::Disconnecting;
                 self.monitoring = false;
+                self.last_data_sequence = None;
                 self.log("Disconnecting...");
                 Task::perform(
                     async move {
@@ -335,12 +343,14 @@ impl OpenBlaze {
                 self.monitoring = false;
                 self.reassembler.reset();
                 self.frames.clear();
+                self.last_data_sequence = None;
                 self.find_phone_alert = false;
                 self.status = Status::Ready;
                 self.log("Disconnected.");
                 Task::none()
             }
             Message::DisconnectFinished(Err(error)) => {
+                self.last_data_sequence = None;
                 self.status = Status::Error(error.clone());
                 self.log(format!("Disconnect failed: {error}"));
                 Task::none()
@@ -412,6 +422,7 @@ impl OpenBlaze {
                 self.monitoring = true;
                 self.reassembler.reset();
                 self.frames.clear();
+                self.last_data_sequence = None;
                 self.find_phone_alert = false;
                 self.log("Starting FitCloudPro monitor...");
                 monitor_start_task(transport)
@@ -431,22 +442,38 @@ impl OpenBlaze {
                     return Task::none();
                 }
 
+                let mut acks = Vec::new();
                 for notification in notifications {
                     if notification.characteristic != FITCLOUD_NOTIFY {
                         continue;
                     }
                     match self.reassembler.push(&notification.value) {
                         Ok(Some(frame)) => {
+                            let sequence = frame.sequence;
+                            let is_data = !frame.flags.is_ack() && !frame.flags.is_error();
+                            let duplicate = is_data && self.last_data_sequence == Some(sequence);
                             let decoded = DecodedWatchFrame::from_l1(frame);
+
+                            if is_data {
+                                self.last_data_sequence = Some(sequence);
+                                acks.push(sequence);
+                            }
+
                             if let Some(event) = decoded.event.clone() {
                                 if matches!(event, WatchEvent::FindPhone) {
                                     self.find_phone_alert = true;
                                     self.log("Find Phone request received.");
                                 }
                                 if self.control_desktop {
-                                    let controller = Arc::clone(&self.desktop_controller);
-                                    if let Err(error) = controller.handle_event(&event) {
-                                        self.log(format!("Desktop action failed: {error}"));
+                                    if duplicate {
+                                        self.log(format!(
+                                            "Monitor: duplicate L1 seq={sequence}; desktop action skipped."
+                                        ));
+                                    } else {
+                                        let controller = Arc::clone(&self.desktop_controller);
+                                        if let Err(error) = controller.handle_event(&event) {
+                                            self.log(format!("Desktop action failed: {error}"));
+                                        }
                                     }
                                 }
                             }
@@ -461,9 +488,19 @@ impl OpenBlaze {
                     }
                 }
 
-                self.transport
+                let next_tick = self
+                    .transport
                     .clone()
-                    .map_or_else(Task::none, monitor_tick_task)
+                    .map_or_else(Task::none, monitor_tick_task);
+                if acks.is_empty() {
+                    next_tick
+                } else {
+                    let ack_task = self
+                        .transport
+                        .clone()
+                        .map_or_else(Task::none, |transport| ack_task(transport, acks));
+                    Task::batch(vec![ack_task, next_tick])
+                }
             }
             Message::MonitorTick(Err(error)) => {
                 self.monitoring = false;
@@ -478,6 +515,11 @@ impl OpenBlaze {
             }
             Message::MonitorStopped(Err(error)) => {
                 self.log(format!("Monitor unsubscribe failed: {error}"));
+                Task::none()
+            }
+            Message::AckSent(Ok(())) => Task::none(),
+            Message::AckSent(Err(error)) => {
+                self.log(format!("ACK write failed: {error}"));
                 Task::none()
             }
             Message::ToggleDesktopControl => {
@@ -762,6 +804,24 @@ fn monitor_tick_task(transport: Arc<BtleplugTransport>) -> Task<Message> {
                 .map_err(|error| error.to_string())
         },
         Message::MonitorTick,
+    )
+}
+
+fn ack_task(transport: Arc<BtleplugTransport>, sequences: Vec<u16>) -> Task<Message> {
+    Task::perform(
+        async move {
+            for sequence in sequences {
+                let frame = L1Frame::ack(sequence)
+                    .encode()
+                    .map_err(|error| error.to_string())?;
+                transport
+                    .write(FITCLOUD_WRITE, frame, WriteMode::Auto)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        },
+        Message::AckSent,
     )
 }
 
@@ -1132,6 +1192,45 @@ mod tests {
 
         assert!(controller.media_actions().is_empty());
         assert_eq!(app.frames.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_sequence_dispatches_desktop_action_once() {
+        let (mut app, controller) = app_with_mock_desktop(true);
+        let play_pause = L1Frame::new(0, [0x07, 0x00, 0x03, 0x00, 0x01, 0x02]);
+        let next = L1Frame::new(1, [0x07, 0x00, 0x03, 0x00, 0x01, 0x03]);
+
+        feed_frame(&mut app, play_pause.clone());
+        feed_frame(&mut app, play_pause);
+        feed_frame(&mut app, next);
+
+        assert_eq!(
+            controller.media_actions(),
+            vec![
+                openblaze_core::MediaAction::PlayPause,
+                openblaze_core::MediaAction::Next
+            ]
+        );
+        assert_eq!(app.frames.len(), 3);
+        assert_eq!(app.last_data_sequence, Some(1));
+        assert!(
+            app.log
+                .iter()
+                .any(|entry| entry.contains("duplicate L1 seq=0"))
+        );
+    }
+
+    #[test]
+    fn connecting_resets_duplicate_sequence_tracking() {
+        let (mut app, _controller) = app_with_mock_desktop(true);
+        feed_frame(
+            &mut app,
+            L1Frame::new(0, [0x07, 0x00, 0x03, 0x00, 0x01, 0x02]),
+        );
+        assert_eq!(app.last_data_sequence, Some(0));
+
+        drop(app.update(Message::ConnectFinished(Ok(profile()))));
+        assert_eq!(app.last_data_sequence, None);
     }
 
     #[test]

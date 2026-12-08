@@ -150,6 +150,7 @@ async fn monitor(args: MonitorArgs) -> Result<()> {
     let mut notifications = Vec::new();
     let mut frames = Vec::new();
     let mut acks_sent = 0;
+    let mut last_sequence = None;
 
     loop {
         tokio::select! {
@@ -162,12 +163,16 @@ async fn monitor(args: MonitorArgs) -> Result<()> {
                             &mut session,
                             &notification,
                             controller,
+                            &mut last_sequence,
                             args.ack,
                         )
                         .await
                         {
                             Ok(Some(frame)) => {
-                                if args.ack && !frame.flags.is_ack() && !frame.flags.is_error() {
+                                if (args.ack || args.control_desktop)
+                                    && !frame.flags.is_ack()
+                                    && !frame.flags.is_error()
+                                {
                                     acks_sent += 1;
                                 }
                                 frames.push(frame);
@@ -202,6 +207,7 @@ async fn process_notification<T: BleTransport + ?Sized>(
     session: &mut FitCloudSession<'_, T>,
     notification: &Notification,
     controller: Option<&dyn DesktopController>,
+    last_sequence: &mut Option<u16>,
     ack: bool,
 ) -> Result<Option<DecodedWatchFrame>> {
     if notification.characteristic != FITCLOUD_NOTIFY {
@@ -215,14 +221,19 @@ async fn process_notification<T: BleTransport + ?Sized>(
     let is_data = !frame.flags.is_ack() && !frame.flags.is_error();
     let decoded = DecodedWatchFrame::from_l1(frame);
 
-    if let (Some(controller), Some(event)) = (controller, decoded.event.as_ref())
-        && let Err(error) = controller.handle_event(event)
-    {
-        eprintln!("Desktop action failed: {error}");
-    }
+    if is_data {
+        if *last_sequence != Some(sequence) {
+            *last_sequence = Some(sequence);
+            if let (Some(controller), Some(event)) = (controller, decoded.event.as_ref())
+                && let Err(error) = controller.handle_event(event)
+            {
+                eprintln!("Desktop action failed: {error}");
+            }
+        }
 
-    if ack && is_data {
-        session.send_ack(sequence).await?;
+        if ack || controller.is_some() {
+            session.send_ack(sequence).await?;
+        }
     }
 
     Ok(Some(decoded))
@@ -856,10 +867,12 @@ mod tests {
             value: frame.encode().expect("frame"),
         };
 
+        let mut last_sequence = None;
         let decoded = process_notification(
             &mut session,
             &notification,
             Some(&controller as &dyn DesktopController),
+            &mut last_sequence,
             true,
         )
         .await
@@ -895,10 +908,12 @@ mod tests {
             value: frame.encode().expect("frame"),
         };
 
+        let mut last_sequence = None;
         let decoded = process_notification(
             &mut session,
             &notification,
             Some(&controller as &dyn DesktopController),
+            &mut last_sequence,
             false,
         )
         .await
@@ -911,5 +926,52 @@ mod tests {
         );
         assert_eq!(controller.find_phone_count(), 1);
         assert!(controller.media_actions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn duplicate_sequence_dispatches_once_and_acks_every_frame() {
+        let transport = MockTransport::new(
+            vec![device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF")],
+            command_profile(),
+        );
+        transport
+            .connect("id-AA:BB:CC:DD:EE:FF".to_string())
+            .await
+            .expect("connect");
+        let mut session = FitCloudSession::new(&transport);
+        let controller = MockDesktopController::default();
+        let mut last_sequence = None;
+        let play_pause = L1Frame::new(0, [0x07, 0x00, 0x03, 0x00, 0x01, 0x02]);
+        let next = L1Frame::new(1, [0x07, 0x00, 0x03, 0x00, 0x01, 0x03]);
+
+        for frame in [play_pause.clone(), play_pause, next] {
+            let notification = Notification {
+                characteristic: gatt::FITCLOUD_NOTIFY,
+                value: frame.encode().expect("frame"),
+            };
+            process_notification(
+                &mut session,
+                &notification,
+                Some(&controller as &dyn DesktopController),
+                &mut last_sequence,
+                false,
+            )
+            .await
+            .expect("process")
+            .expect("frame");
+        }
+
+        assert_eq!(
+            controller.media_actions(),
+            vec![MediaAction::PlayPause, MediaAction::Next]
+        );
+        assert_eq!(
+            transport.writes(),
+            vec![
+                (FITCLOUD_WRITE, L1Frame::ack(0).encode().expect("ack")),
+                (FITCLOUD_WRITE, L1Frame::ack(0).encode().expect("ack")),
+                (FITCLOUD_WRITE, L1Frame::ack(1).encode().expect("ack")),
+            ]
+        );
     }
 }

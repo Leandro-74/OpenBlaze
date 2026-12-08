@@ -143,11 +143,11 @@ pub struct MonitorArgs {
     #[arg(long, value_name = "SECONDS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=3600))]
     pub duration: u64,
 
-    /// Send an L1 ACK for each decoded data frame.
+    /// Send an L1 ACK for each decoded data frame; automatic with `--control-desktop`.
     #[arg(long)]
     pub ack: bool,
 
-    /// Dispatch media and find-phone events to the desktop.
+    /// Dispatch media and find-phone events to the desktop and acknowledge data frames.
     #[arg(long)]
     pub control_desktop: bool,
 

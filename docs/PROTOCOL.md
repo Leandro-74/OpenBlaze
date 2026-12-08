@@ -139,6 +139,12 @@ The L1 ACK path is confirmed on the physical watch:
 
 This confirms bidirectional L1/L2 framing and CRC-16/ARC on real hardware.
 
+### Retransmission
+
+The watch retransmits an unacknowledged data frame with an unchanged L1 sequence number. Without an ACK, one Play/Pause press arrived repeatedly on `0xFF03`; writing the ACK for that sequence to `0xFF02` stops the retransmission.
+
+Hosts must acknowledge every data frame and deduplicate repeated sequence numbers before acting on the decoded event. See [PITFALLS.md](PITFALLS.md) for the cause, fix, and regression-test guidance.
+
 ## L2 packet
 
 | Offset | Size | Field |
