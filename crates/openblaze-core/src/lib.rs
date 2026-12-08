@@ -23,8 +23,9 @@ pub use protocol::gatt::{
     is_unsafe_write_characteristic,
 };
 pub use protocol::{
-    DecodedWatchFrame, L1Flags, L1Frame, L1Reassembler, L2Entry, L2Packet, Pedometer, WatchEvent,
-    crc16_arc, format_hex_bytes, parse_hex_bytes, parse_pedometer, printable_preview,
+    DecodedWatchFrame, FitCloudSession, L1Flags, L1Frame, L1Reassembler, L2Entry, L2Packet,
+    Pedometer, WatchEvent, crc16_arc, format_hex_bytes, parse_hex_bytes, parse_pedometer,
+    printable_preview,
 };
 pub use transport::mock::MockTransport;
 pub use transport::{BleTransport, TransportFuture, WriteMode};

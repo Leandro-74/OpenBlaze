@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openblaze-gui` GATT labels and per-characteristic read actions with value display.
 - Confirmed FitCloudPro L1/L2 framing with CRC-16/ARC, split-notification reassembly, observed key-value events, and sensitive read findings documented in `docs/PROTOCOL.md`.
 - Confirmed FitCloudPro L1/L2 codec with CRC-16/ARC, stream reassembler, watch event decoding, and sensitive-characteristic guard in `openblaze-core`.
+- `FitCloudSession` for sequence management, frame writes, ACKs, notification subscription, and response reassembly.
 
 ### Fixed
 
