@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Confirmed media action byte mapping and L1 ACK round-trip documented in `docs/PROTOCOL.md`.
 - Typed `MediaAction` variants with readable names for the five confirmed media bytes.
 - `DesktopController` with isolated Windows, Linux, and unsupported implementations plus an offline mock controller.
+- Live CLI monitor processing with immediate ACKs, optional desktop control, and a stream wrapper that avoids new front-end dependencies.
 
 ### Fixed
 

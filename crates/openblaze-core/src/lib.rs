@@ -30,7 +30,7 @@ pub use protocol::{
     parse_pedometer, printable_preview,
 };
 pub use transport::mock::MockTransport;
-pub use transport::{BleTransport, TransportFuture, WriteMode};
+pub use transport::{BleTransport, NotificationStream, TransportFuture, WriteMode};
 pub use uuid::Uuid;
 
 #[cfg(feature = "ble")]

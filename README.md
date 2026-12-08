@@ -21,7 +21,7 @@ The code is a Rust workspace with a hardware-independent core library, a command
 - Scan nearby BLE peripherals and filter by name, address, or signal strength.
 - Connect to a watch and dump every GATT service, characteristic, property, and descriptor.
 - Read characteristics, preview values as hex and UTF-8, and decode WeChat pedometer data.
-- Monitor notifications, reassemble FitCloudPro L1/L2 frames, and decode watch events.
+- Monitor notifications live, reassemble FitCloudPro L1/L2 frames, decode watch events, and optionally control desktop media.
 - Send FitCloudPro frames with CRC-16/ARC and optionally capture responses.
 - Write guarded hex payloads, with protection against accidental OTA and DFU writes.
 - Export results as JSON.
@@ -45,6 +45,14 @@ sudo pacman -S --needed base-devel pkg-config dbus
 # Debian and Ubuntu
 sudo apt install build-essential pkg-config libdbus-1-dev
 ```
+
+Desktop control uses optional utilities when they are installed:
+
+- `playerctl` for play/pause, next, and previous.
+- `wpctl` from WirePlumber, or `pactl` from PulseAudio, for volume.
+- `notify-send` from libnotify for find-phone alerts.
+
+Install them with your distribution package manager. On Arch Linux, the corresponding packages are `playerctl`, `wireplumber`, `pulseaudio` for `pactl`, and `libnotify`.
 
 ## Installation
 
@@ -105,6 +113,12 @@ Monitor, decode frames, and acknowledge them:
 cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 10 --ack
 ```
 
+Monitor and control desktop media from watch events:
+
+```bash
+cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 30 --ack --control-desktop
+```
+
 Send a FitCloudPro frame and capture responses:
 
 ```bash
@@ -134,12 +148,13 @@ cargo run -p openblaze-gui
 - **scan**: discovers BLE peripherals. Use `--name` to match part of a name, `--address` to match part of an address, and `--min-rssi` to hide weak signals.
 - **inspect**: connects to one device and prints its GATT profile. Select the device with `--address` or `--name`.
 - **read**: reads one characteristic with `--characteristic`, or every readable characteristic with `--all-readable`. Prints hex, a printable UTF-8 preview, and decoded pedometer steps for `0xFEA1`. Sensitive values (`0xFFD2`, `0xFEC9`) are skipped in an all-readable pass unless `--include-sensitive` is set.
-- **monitor**: subscribes to a characteristic, by default `0000ff03-0000-1000-8000-00805f9b34fb`, and prints raw packets in hex and decoded FitCloudPro L1/L2 frames for `--duration` seconds. Use `--ack` to acknowledge decoded data frames.
+- **monitor**: subscribes to a characteristic, by default `0000ff03-0000-1000-8000-00805f9b34fb`, and processes notifications live. It prints raw packets, decoded FitCloudPro L1/L2 frames, and watch events for `--duration` seconds. Use `--ack` to acknowledge decoded data frames and `--control-desktop` to apply media and find-phone events to the desktop.
 - **send-frame**: builds a FitCloudPro L2 packet from `--cmd`, `--key`, and `--value`, wraps it in an L1 frame with CRC-16/ARC, and writes it to the command channel. Use `--listen` to capture responses and `--ack` to acknowledge them.
 - **write**: writes `--data` as hex to a characteristic, by default `0000ff02-0000-1000-8000-00805f9b34fb`. Use `--without-response` to force a write without response, and `--listen` to capture responses. The command refuses OTA and DFU characteristics unless `--allow-unsafe` is set.
 - **--json**: prints the result as JSON instead of text.
 - **--timeout**: sets the discovery duration in seconds.
 - **--include-sensitive**: includes device-address values in an all-readable pass.
+- **--control-desktop**: applies media and find-phone watch events to the desktop during `monitor`.
 - **OPENBLAZE_LOG**: sets the log filter, for example `OPENBLAZE_LOG=debug`.
 - **Desktop application**: scans, connects, shows known GATT names, reads readable characteristics, hides sensitive values, and monitors decoded FitCloudPro frames and events.
 

@@ -79,6 +79,28 @@ pub trait BleTransport: Send + Sync {
     fn notifications(&self) -> BoxFuture<'_, Result<BoxStream<'static, Result<Notification>>>>;
 }
 
+/// A stream of characteristic notifications.
+///
+/// This wrapper exposes an async `next` method without requiring front ends to
+/// depend on the futures crate directly.
+pub struct NotificationStream {
+    inner: BoxStream<'static, Result<Notification>>,
+}
+
+impl NotificationStream {
+    /// Wraps a boxed notification stream.
+    #[must_use]
+    pub fn new(inner: BoxStream<'static, Result<Notification>>) -> Self {
+        Self { inner }
+    }
+
+    /// Returns the next notification, or `None` when the stream ends.
+    pub async fn next(&mut self) -> Option<Result<Notification>> {
+        use futures::StreamExt;
+        self.inner.next().await
+    }
+}
+
 /// Collects notifications for a fixed duration.
 ///
 /// The function stops early if the stream ends or returns an error. This
@@ -86,11 +108,10 @@ pub trait BleTransport: Send + Sync {
 /// on the futures crate.
 #[cfg(feature = "ble")]
 pub async fn collect_notifications(
-    mut stream: BoxStream<'static, Result<Notification>>,
+    stream: BoxStream<'static, Result<Notification>>,
     duration: Duration,
 ) -> Result<Vec<Notification>> {
-    use futures::StreamExt;
-
+    let mut stream = NotificationStream::new(stream);
     let deadline = tokio::time::sleep(duration);
     tokio::pin!(deadline);
     let mut notifications = Vec::new();

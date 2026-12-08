@@ -67,7 +67,7 @@ The platform modules are selected with `#[cfg(target_os = ...)]`. `MockDesktopCo
 - read and write characteristics, with an explicit write mode;
 - subscribe and unsubscribe to notifications, and open a notification stream.
 
-`collect_notifications` drains a notification stream for a fixed duration. It lives in the core so the CLI does not need a second futures dependency.
+`collect_notifications` drains a notification stream for a fixed duration. `NotificationStream` wraps a boxed stream and exposes `next()` so the CLI can process notifications live without a direct futures dependency. Both live in the core so front ends do not need another crate.
 
 Methods return boxed futures so the trait stays object safe and can be used as a `Box<dyn BleTransport>`. The trait uses no platform types, which keeps it implementable by a mock.
 
@@ -85,7 +85,7 @@ Methods return boxed futures so the trait stays object safe and can be used as a
 
 ## Front ends
 
-`openblaze-cli` maps `scan`, `inspect`, `read`, `monitor`, `write`, and `send-frame` to transport calls and renders text or JSON. Read output includes hex, a printable UTF-8 preview, and decoded pedometer fields; all-readable passes skip sensitive values unless `--include-sensitive` is set. `monitor` reassembles L1/L2 frames, decodes watch events, and can send ACKs. `send-frame` builds an L2 packet, wraps it in an L1 frame with CRC-16/ARC, and optionally captures and acknowledges responses. The write command checks the OTA/DFU guard before contacting the transport. `openblaze-gui` keeps the same operations in an Elm-style state machine: it shows known GATT names, lets the user read readable characteristics, hides sensitive values, and runs a live monitor that reassembles notifications and displays decoded frames and events. Both front ends own their rendering; `openblaze-core` only returns models.
+`openblaze-cli` maps `scan`, `inspect`, `read`, `monitor`, `write`, and `send-frame` to transport calls and renders text or JSON. Read output includes hex, a printable UTF-8 preview, and decoded pedometer fields; all-readable passes skip sensitive values unless `--include-sensitive` is set. `monitor` processes notifications live, reassembles L1/L2 frames, sends ACKs, and can dispatch media and find-phone events to the desktop as they arrive. `send-frame` builds an L2 packet, wraps it in an L1 frame with CRC-16/ARC, and optionally captures and acknowledges responses. The write command checks the OTA/DFU guard before contacting the transport. `openblaze-gui` keeps the same operations in an Elm-style state machine: it shows known GATT names, lets the user read readable characteristics, hides sensitive values, and runs a live monitor that reassembles notifications and displays decoded frames and events. Both front ends own their rendering; `openblaze-core` only returns models.
 
 ## Invariants
 

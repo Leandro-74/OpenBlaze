@@ -21,7 +21,7 @@ O código é um workspace Rust com uma biblioteca central independente de hardwa
 - Procurar periféricos BLE próximos e filtrar por nome, endereço ou intensidade do sinal.
 - Conectar a um relógio e listar todos os serviços, características, propriedades e descritores GATT.
 - Ler características, mostrar valores em hex e UTF-8 e decodificar dados do pedômetro WeChat.
-- Monitorar notificações, remontar quadros FitCloudPro L1/L2 e decodificar eventos do relógio.
+- Monitorar notificações ao vivo, remontar quadros FitCloudPro L1/L2, decodificar eventos do relógio e controlar mídia do desktop opcionalmente.
 - Enviar quadros FitCloudPro com CRC-16/ARC e capturar respostas opcionalmente.
 - Escrever dados hex com proteção contra escritas acidentais em OTA e DFU.
 - Exportar resultados em JSON.
@@ -45,6 +45,14 @@ sudo pacman -S --needed base-devel pkg-config dbus
 # Debian e Ubuntu
 sudo apt install build-essential pkg-config libdbus-1-dev
 ```
+
+O controle do desktop usa utilitários opcionais quando estão instalados:
+
+- `playerctl` para play/pause, próxima e anterior.
+- `wpctl` do WirePlumber, ou `pactl` do PulseAudio, para volume.
+- `notify-send` do libnotify para alertas de encontrar telefone.
+
+Instale com o gerenciador de pacotes da sua distribuição. No Arch Linux, os pacotes correspondentes são `playerctl`, `wireplumber`, `pulseaudio` para `pactl` e `libnotify`.
 
 ## Instalação
 
@@ -105,6 +113,12 @@ Monitorar, decodificar quadros e confirmá-los:
 cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 10 --ack
 ```
 
+Monitorar e controlar a mídia do desktop pelos eventos do relógio:
+
+```bash
+cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 30 --ack --control-desktop
+```
+
 Enviar um quadro FitCloudPro e capturar respostas:
 
 ```bash
@@ -134,12 +148,13 @@ cargo run -p openblaze-gui
 - **scan**: descobre periféricos BLE. Use `--name` para procurar parte de um nome, `--address` para procurar parte de um endereço e `--min-rssi` para ocultar sinais fracos.
 - **inspect**: conecta a um dispositivo e mostra o perfil GATT. Escolha o dispositivo com `--address` ou `--name`.
 - **read**: lê uma característica com `--characteristic`, ou todas as características com leitura com `--all-readable`. Mostra hex, uma prévia UTF-8 imprimível e os passos decodificados para `0xFEA1`. Valores sensíveis (`0xFFD2`, `0xFEC9`) são omitidos em uma leitura de todas, a menos que `--include-sensitive` seja usado.
-- **monitor**: assina uma característica, por padrão `0000ff03-0000-1000-8000-00805f9b34fb`, e mostra pacotes brutos em hex e quadros FitCloudPro L1/L2 decodificados por `--duration` segundos. Use `--ack` para confirmar quadros de dados decodificados.
+- **monitor**: assina uma característica, por padrão `0000ff03-0000-1000-8000-00805f9b34fb`, e processa notificações ao vivo. Mostra pacotes brutos, quadros FitCloudPro L1/L2 decodificados e eventos do relógio por `--duration` segundos. Use `--ack` para confirmar quadros de dados decodificados e `--control-desktop` para aplicar eventos de mídia e encontrar telefone no desktop.
 - **send-frame**: monta um pacote L2 FitCloudPro a partir de `--cmd`, `--key` e `--value`, envolve em um quadro L1 com CRC-16/ARC e escreve no canal de comandos. Use `--listen` para capturar respostas e `--ack` para confirmá-las.
 - **write**: envia `--data` em hex para uma característica, por padrão `0000ff02-0000-1000-8000-00805f9b34fb`. Use `--without-response` para forçar escrita sem resposta e `--listen` para capturar respostas. O comando recusa características de OTA e DFU, a menos que `--allow-unsafe` seja usado.
 - **--json**: mostra o resultado em JSON em vez de texto.
 - **--timeout**: define a duração da busca em segundos.
 - **--include-sensitive**: inclui valores de endereço de dispositivo em uma leitura de todas.
+- **--control-desktop**: aplica eventos de mídia e encontrar telefone do relógio no desktop durante o `monitor`.
 - **OPENBLAZE_LOG**: define o filtro de log, por exemplo `OPENBLAZE_LOG=debug`.
 - **Aplicativo desktop**: busca, conecta, mostra nomes GATT conhecidos, lê características com leitura, oculta valores sensíveis e monitora quadros e eventos FitCloudPro decodificados.
 

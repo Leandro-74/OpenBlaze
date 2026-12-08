@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use openblaze_core::protocol::gatt::{self, FITCLOUD_NOTIFY, FITCLOUD_WRITE};
 use openblaze_core::{
-    BleTransport, BtleplugTransport, DecodedWatchFrame, DeviceInfo, Error, FitCloudSession,
-    GattProfile, L1Frame, L2Packet, Notification, Result, ScanFilter, Uuid, WriteMode,
-    collect_notifications, format_hex_bytes, parse_hex_bytes,
+    BleTransport, BtleplugTransport, DecodedWatchFrame, DesktopController, DeviceInfo, Error,
+    FitCloudSession, GattProfile, L1Frame, L2Packet, Notification, NotificationStream, Result,
+    ScanFilter, SystemDesktopController, Uuid, WriteMode, collect_notifications, format_hex_bytes,
+    parse_hex_bytes,
 };
 
 use crate::cli::{Command, InspectArgs, MonitorArgs, ReadArgs, SendFrameArgs, WriteArgs};
@@ -121,59 +122,110 @@ async fn monitor(args: MonitorArgs) -> Result<()> {
     }
 
     let mut session = FitCloudSession::new(&transport);
-    let collected: Result<Vec<Notification>> = async {
-        session.subscribe().await?;
-        eprintln!(
-            "Listening on {characteristic} for {} second(s)...",
-            args.duration
-        );
-        let stream = session.notifications().await?;
-        collect_notifications(stream, Duration::from_secs(args.duration)).await
+    if let Err(error) = session.subscribe().await {
+        let _ = transport.disconnect().await;
+        return Err(error);
     }
-    .await;
+    eprintln!(
+        "Listening on {characteristic} for {} second(s)...",
+        args.duration
+    );
 
-    let notifications = match collected {
-        Ok(notifications) => notifications,
+    let stream = match session.notifications().await {
+        Ok(stream) => NotificationStream::new(stream),
         Err(error) => {
             let _ = session.unsubscribe().await;
             let _ = transport.disconnect().await;
             return Err(error);
         }
     };
+    let mut stream = stream;
+    let desktop = args.control_desktop.then(SystemDesktopController::default);
+    let controller: Option<&dyn DesktopController> = desktop
+        .as_ref()
+        .map(|controller| controller as &dyn DesktopController);
 
+    let deadline = tokio::time::sleep(Duration::from_secs(args.duration));
+    tokio::pin!(deadline);
+    let mut notifications = Vec::new();
     let mut frames = Vec::new();
     let mut acks_sent = 0;
-    if characteristic == FITCLOUD_NOTIFY {
-        for notification in &notifications {
-            match session.push_chunk(&notification.value) {
-                Ok(Some(frame)) => {
-                    let sequence = frame.sequence;
-                    let is_data = !frame.flags.is_ack() && !frame.flags.is_error();
-                    frames.push(DecodedWatchFrame::from_l1(frame));
-                    if args.ack && is_data {
-                        session.send_ack(sequence).await?;
-                        acks_sent += 1;
+
+    loop {
+        tokio::select! {
+            () = &mut deadline => break,
+            item = stream.next() => {
+                match item {
+                    Some(Ok(notification)) => {
+                        notifications.push(NotificationValue::from_notification(&notification));
+                        match process_notification(
+                            &mut session,
+                            &notification,
+                            controller,
+                            args.ack,
+                        )
+                        .await
+                        {
+                            Ok(Some(frame)) => {
+                                if args.ack && !frame.flags.is_ack() && !frame.flags.is_error() {
+                                    acks_sent += 1;
+                                }
+                                frames.push(frame);
+                            }
+                            Ok(None) => {}
+                            Err(error) => eprintln!("Frame processing error: {error}"),
+                        }
                     }
+                    Some(Err(error)) => {
+                        let _ = session.unsubscribe().await;
+                        let _ = transport.disconnect().await;
+                        return Err(error);
+                    }
+                    None => break,
                 }
-                Ok(None) => {}
-                Err(error) => eprintln!("L1 reassembly error: {error}"),
             }
         }
     }
 
     let _ = session.unsubscribe().await;
     transport.disconnect().await?;
-    let values: Vec<NotificationValue> = notifications
-        .iter()
-        .map(NotificationValue::from_notification)
-        .collect();
 
     if args.json {
-        crate::output::monitor_json(&device, characteristic, &values, &frames, acks_sent)
+        crate::output::monitor_json(&device, characteristic, &notifications, &frames, acks_sent)
     } else {
-        crate::output::monitor_text(characteristic, &values, &frames, acks_sent);
+        crate::output::monitor_text(characteristic, &notifications, &frames, acks_sent);
         Ok(())
     }
+}
+
+async fn process_notification<T: BleTransport + ?Sized>(
+    session: &mut FitCloudSession<'_, T>,
+    notification: &Notification,
+    controller: Option<&dyn DesktopController>,
+    ack: bool,
+) -> Result<Option<DecodedWatchFrame>> {
+    if notification.characteristic != FITCLOUD_NOTIFY {
+        return Ok(None);
+    }
+
+    let Some(frame) = session.push_chunk(&notification.value)? else {
+        return Ok(None);
+    };
+    let sequence = frame.sequence;
+    let is_data = !frame.flags.is_ack() && !frame.flags.is_error();
+    let decoded = DecodedWatchFrame::from_l1(frame);
+
+    if let (Some(controller), Some(event)) = (controller, decoded.event.as_ref())
+        && let Err(error) = controller.handle_event(event)
+    {
+        eprintln!("Desktop action failed: {error}");
+    }
+
+    if ack && is_data {
+        session.send_ack(sequence).await?;
+    }
+
+    Ok(Some(decoded))
 }
 
 async fn write(args: WriteArgs) -> Result<()> {
@@ -510,7 +562,10 @@ fn select_device(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openblaze_core::{GattCharacteristic, GattProperties, GattService, MockTransport};
+    use openblaze_core::{
+        GattCharacteristic, GattProperties, GattService, L1Frame, MediaAction,
+        MockDesktopController, MockTransport,
+    };
 
     const DEVICE_ID: &str = "device-1";
 
@@ -781,5 +836,80 @@ mod tests {
             all_uuids,
             vec![gatt::FITCLOUD_META, gatt::REALTEK_INFO_FFD2]
         );
+    }
+
+    #[tokio::test]
+    async fn process_notification_dispatches_and_acks_with_mocks() {
+        let transport = MockTransport::new(
+            vec![device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF")],
+            command_profile(),
+        );
+        transport
+            .connect("id-AA:BB:CC:DD:EE:FF".to_string())
+            .await
+            .expect("connect");
+        let mut session = FitCloudSession::new(&transport);
+        let controller = MockDesktopController::default();
+        let frame = L1Frame::new(0, [0x07, 0x00, 0x03, 0x00, 0x01, 0x02]);
+        let notification = Notification {
+            characteristic: gatt::FITCLOUD_NOTIFY,
+            value: frame.encode().expect("frame"),
+        };
+
+        let decoded = process_notification(
+            &mut session,
+            &notification,
+            Some(&controller as &dyn DesktopController),
+            true,
+        )
+        .await
+        .expect("process")
+        .expect("frame");
+
+        assert_eq!(
+            decoded.event.as_ref().map(|event| event.label()),
+            Some("media control: Play/Pause".to_string())
+        );
+        assert_eq!(controller.media_actions(), vec![MediaAction::PlayPause]);
+        assert_eq!(
+            transport.writes(),
+            vec![(FITCLOUD_WRITE, L1Frame::ack(0).encode().expect("ack"))]
+        );
+    }
+
+    #[tokio::test]
+    async fn process_notification_dispatches_find_phone_without_real_os() {
+        let transport = MockTransport::new(
+            vec![device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF")],
+            command_profile(),
+        );
+        transport
+            .connect("id-AA:BB:CC:DD:EE:FF".to_string())
+            .await
+            .expect("connect");
+        let mut session = FitCloudSession::new(&transport);
+        let controller = MockDesktopController::default();
+        let frame = L1Frame::new(1, [0x02, 0x00, 0x3C, 0x00, 0x00]);
+        let notification = Notification {
+            characteristic: gatt::FITCLOUD_NOTIFY,
+            value: frame.encode().expect("frame"),
+        };
+
+        let decoded = process_notification(
+            &mut session,
+            &notification,
+            Some(&controller as &dyn DesktopController),
+            false,
+        )
+        .await
+        .expect("process")
+        .expect("frame");
+
+        assert_eq!(
+            decoded.event.as_ref().map(|event| event.label()),
+            Some("find phone".to_string())
+        );
+        assert_eq!(controller.find_phone_count(), 1);
+        assert!(controller.media_actions().is_empty());
     }
 }

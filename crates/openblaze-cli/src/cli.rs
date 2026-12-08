@@ -147,6 +147,10 @@ pub struct MonitorArgs {
     #[arg(long)]
     pub ack: bool,
 
+    /// Dispatch media and find-phone events to the desktop.
+    #[arg(long)]
+    pub control_desktop: bool,
+
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,
@@ -389,6 +393,7 @@ mod tests {
         assert_eq!(args.characteristic, DEFAULT_NOTIFY_CHARACTERISTIC);
         assert_eq!(args.duration, 10);
         assert!(!args.ack);
+        assert!(!args.control_desktop);
         assert!(!args.json);
     }
 
@@ -398,6 +403,17 @@ mod tests {
             Cli::try_parse_from(["openblaze", "monitor", "--name", "gtr", "--duration", "0"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn monitor_accepts_control_desktop() {
+        let cli =
+            Cli::try_parse_from(["openblaze", "monitor", "--name", "gtr", "--control-desktop"])
+                .expect("monitor should parse");
+        let Command::Monitor(args) = cli.command else {
+            panic!("expected monitor command");
+        };
+        assert!(args.control_desktop);
     }
 
     #[test]
