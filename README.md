@@ -21,7 +21,7 @@ The code is a Rust workspace with a hardware-independent core library, a command
 - Scan nearby BLE peripherals and filter by name, address, or signal strength.
 - Connect to a watch and dump every GATT service, characteristic, property, and descriptor.
 - Read characteristics, preview values as hex and UTF-8, and decode WeChat pedometer data.
-- Monitor notifications live, reassemble FitCloudPro L1/L2 frames, decode watch events, and optionally control desktop media.
+- Monitor notifications live, reassemble FitCloudPro L1/L2 frames, decode named watch events, and optionally control desktop media.
 - Send FitCloudPro frames with CRC-16/ARC and optionally capture responses.
 - Write guarded hex payloads, with protection against accidental OTA and DFU writes.
 - Export results as JSON.
@@ -156,7 +156,7 @@ cargo run -p openblaze-gui
 - **--include-sensitive**: includes device-address values in an all-readable pass.
 - **--control-desktop**: applies media and find-phone watch events to the desktop during `monitor`.
 - **OPENBLAZE_LOG**: sets the log filter, for example `OPENBLAZE_LOG=debug`.
-- **Desktop application**: scans, connects, shows known GATT names, reads readable characteristics, hides sensitive values, and monitors decoded FitCloudPro frames and events.
+- **Desktop application**: scans, connects, shows known GATT names and named media events, hides sensitive values, monitors decoded FitCloudPro frames, shows a Find Phone alert, and has an optional desktop-media control toggle.
 
 ## Project structure
 

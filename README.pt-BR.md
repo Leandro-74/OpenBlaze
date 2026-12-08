@@ -21,7 +21,7 @@ O código é um workspace Rust com uma biblioteca central independente de hardwa
 - Procurar periféricos BLE próximos e filtrar por nome, endereço ou intensidade do sinal.
 - Conectar a um relógio e listar todos os serviços, características, propriedades e descritores GATT.
 - Ler características, mostrar valores em hex e UTF-8 e decodificar dados do pedômetro WeChat.
-- Monitorar notificações ao vivo, remontar quadros FitCloudPro L1/L2, decodificar eventos do relógio e controlar mídia do desktop opcionalmente.
+- Monitorar notificações ao vivo, remontar quadros FitCloudPro L1/L2, decodificar eventos nomeados do relógio e controlar mídia do desktop opcionalmente.
 - Enviar quadros FitCloudPro com CRC-16/ARC e capturar respostas opcionalmente.
 - Escrever dados hex com proteção contra escritas acidentais em OTA e DFU.
 - Exportar resultados em JSON.
@@ -156,7 +156,7 @@ cargo run -p openblaze-gui
 - **--include-sensitive**: inclui valores de endereço de dispositivo em uma leitura de todas.
 - **--control-desktop**: aplica eventos de mídia e encontrar telefone do relógio no desktop durante o `monitor`.
 - **OPENBLAZE_LOG**: define o filtro de log, por exemplo `OPENBLAZE_LOG=debug`.
-- **Aplicativo desktop**: busca, conecta, mostra nomes GATT conhecidos, lê características com leitura, oculta valores sensíveis e monitora quadros e eventos FitCloudPro decodificados.
+- **Aplicativo desktop**: busca, conecta, mostra nomes GATT e eventos de mídia nomeados, oculta valores sensíveis, monitora quadros FitCloudPro decodificados, mostra um alerta de Find Phone e tem um controle opcional de mídia do desktop.
 
 ## Estrutura do projeto
 

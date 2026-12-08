@@ -140,7 +140,7 @@ async fn monitor(args: MonitorArgs) -> Result<()> {
         }
     };
     let mut stream = stream;
-    let desktop = args.control_desktop.then(SystemDesktopController::default);
+    let desktop = args.control_desktop.then_some(SystemDesktopController);
     let controller: Option<&dyn DesktopController> = desktop
         .as_ref()
         .map(|controller| controller as &dyn DesktopController);

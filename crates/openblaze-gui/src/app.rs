@@ -11,9 +11,9 @@ use openblaze_core::protocol::gatt::{
     is_sensitive_characteristic,
 };
 use openblaze_core::{
-    BleTransport, BtleplugTransport, DecodedWatchFrame, DeviceInfo, GattProfile, L1Reassembler,
-    Notification, Pedometer, ScanFilter, Uuid, collect_notifications, format_hex_bytes,
-    parse_pedometer, printable_preview,
+    BleTransport, BtleplugTransport, DecodedWatchFrame, DesktopController, DeviceInfo, GattProfile,
+    L1Reassembler, Notification, Pedometer, ScanFilter, SystemDesktopController, Uuid, WatchEvent,
+    collect_notifications, format_hex_bytes, parse_pedometer, printable_preview,
 };
 
 /// Scan duration used by the application.
@@ -67,7 +67,7 @@ impl Status {
 }
 
 /// Application state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct OpenBlaze {
     transport: Option<Arc<BtleplugTransport>>,
     devices: Vec<DeviceInfo>,
@@ -77,10 +77,35 @@ pub struct OpenBlaze {
     monitoring: bool,
     reassembler: L1Reassembler,
     frames: Vec<DecodedWatchFrame>,
+    desktop_controller: Arc<dyn DesktopController>,
+    control_desktop: bool,
+    find_phone_alert: bool,
     status: Status,
     connected: bool,
     log: Vec<String>,
     name_filter: String,
+}
+
+impl Default for OpenBlaze {
+    fn default() -> Self {
+        Self {
+            transport: None,
+            devices: Vec::new(),
+            selected: None,
+            profile: None,
+            reads: HashMap::new(),
+            monitoring: false,
+            reassembler: L1Reassembler::new(),
+            frames: Vec::new(),
+            desktop_controller: Arc::new(SystemDesktopController),
+            control_desktop: false,
+            find_phone_alert: false,
+            status: Status::default(),
+            connected: false,
+            log: Vec::new(),
+            name_filter: String::new(),
+        }
+    }
 }
 
 /// A characteristic value read from the connected device.
@@ -166,6 +191,8 @@ pub enum Message {
     MonitorTick(Result<Vec<Notification>, String>),
     /// Unsubscribe finished after stopping the monitor.
     MonitorStopped(Result<(), String>),
+    /// Toggle desktop media and alert control.
+    ToggleDesktopControl,
 }
 
 impl OpenBlaze {
@@ -261,6 +288,7 @@ impl OpenBlaze {
                 self.monitoring = false;
                 self.reassembler.reset();
                 self.frames.clear();
+                self.find_phone_alert = false;
                 let services = self
                     .profile
                     .as_ref()
@@ -275,6 +303,7 @@ impl OpenBlaze {
                 self.monitoring = false;
                 self.reassembler.reset();
                 self.frames.clear();
+                self.find_phone_alert = false;
                 self.status = Status::Error(error.clone());
                 self.log(format!("Connection failed: {error}"));
                 Task::none()
@@ -306,6 +335,7 @@ impl OpenBlaze {
                 self.monitoring = false;
                 self.reassembler.reset();
                 self.frames.clear();
+                self.find_phone_alert = false;
                 self.status = Status::Ready;
                 self.log("Disconnected.");
                 Task::none()
@@ -382,6 +412,7 @@ impl OpenBlaze {
                 self.monitoring = true;
                 self.reassembler.reset();
                 self.frames.clear();
+                self.find_phone_alert = false;
                 self.log("Starting FitCloudPro monitor...");
                 monitor_start_task(transport)
             }
@@ -407,6 +438,18 @@ impl OpenBlaze {
                     match self.reassembler.push(&notification.value) {
                         Ok(Some(frame)) => {
                             let decoded = DecodedWatchFrame::from_l1(frame);
+                            if let Some(event) = decoded.event.clone() {
+                                if matches!(event, WatchEvent::FindPhone) {
+                                    self.find_phone_alert = true;
+                                    self.log("Find Phone request received.");
+                                }
+                                if self.control_desktop {
+                                    let controller = Arc::clone(&self.desktop_controller);
+                                    if let Err(error) = controller.handle_event(&event) {
+                                        self.log(format!("Desktop action failed: {error}"));
+                                    }
+                                }
+                            }
                             self.log(format!("Monitor: {}", decoded_frame_label(&decoded)));
                             self.frames.push(decoded);
                             if self.frames.len() > MAX_MONITOR_FRAMES {
@@ -435,6 +478,15 @@ impl OpenBlaze {
             }
             Message::MonitorStopped(Err(error)) => {
                 self.log(format!("Monitor unsubscribe failed: {error}"));
+                Task::none()
+            }
+            Message::ToggleDesktopControl => {
+                self.control_desktop = !self.control_desktop;
+                if self.control_desktop {
+                    self.log("Desktop media control enabled.");
+                } else {
+                    self.log("Desktop media control disabled.");
+                }
                 Task::none()
             }
             Message::FilterChanged(value) => {
@@ -579,6 +631,18 @@ impl OpenBlaze {
         );
         let stop_monitor =
             button("Stop").on_press_maybe(self.monitoring.then_some(Message::StopMonitor));
+        let desktop_toggle = button(if self.control_desktop {
+            "Desktop control: ON"
+        } else {
+            "Desktop control: OFF"
+        })
+        .on_press(Message::ToggleDesktopControl);
+        let alert = text(if self.find_phone_alert {
+            "FIND PHONE: check your phone"
+        } else {
+            ""
+        })
+        .size(18);
 
         let selected = self
             .selected
@@ -596,6 +660,7 @@ impl OpenBlaze {
                 row![
                     start_monitor,
                     stop_monitor,
+                    desktop_toggle,
                     text(if self.monitoring {
                         "Monitoring 0xFF03"
                     } else {
@@ -603,6 +668,7 @@ impl OpenBlaze {
                     })
                 ]
                 .spacing(10),
+                alert,
                 text(format!("Selected: {selected}")),
                 scrollable(profile).height(Length::Fixed(260.0)),
                 text("Decoded frames").size(18),
@@ -730,6 +796,7 @@ mod tests {
     use openblaze_core::GattProperties;
     use openblaze_core::GattService;
     use openblaze_core::L1Frame;
+    use openblaze_core::MockDesktopController;
     use openblaze_core::protocol::gatt;
 
     fn device(id: &str, name: &str) -> DeviceInfo {
@@ -998,6 +1065,87 @@ mod tests {
         };
         drop(app.update(Message::StopMonitor));
         assert!(!app.monitoring);
+    }
+
+    fn app_with_mock_desktop(control: bool) -> (OpenBlaze, Arc<MockDesktopController>) {
+        let controller = Arc::new(MockDesktopController::default());
+        let desktop_controller: Arc<dyn DesktopController> = controller.clone();
+        let app = OpenBlaze {
+            monitoring: true,
+            control_desktop: control,
+            desktop_controller,
+            ..OpenBlaze::default()
+        };
+        (app, controller)
+    }
+
+    fn feed_frame(app: &mut OpenBlaze, frame: L1Frame) {
+        let notification = Notification {
+            characteristic: gatt::FITCLOUD_NOTIFY,
+            value: frame.encode().expect("frame"),
+        };
+        drop(app.update(Message::MonitorTick(Ok(vec![notification]))));
+    }
+
+    #[test]
+    fn desktop_control_defaults_off() {
+        let app = OpenBlaze::default();
+        assert!(!app.control_desktop);
+    }
+
+    #[test]
+    fn desktop_control_toggles() {
+        let mut app = OpenBlaze::default();
+        drop(app.update(Message::ToggleDesktopControl));
+        assert!(app.control_desktop);
+        drop(app.update(Message::ToggleDesktopControl));
+        assert!(!app.control_desktop);
+    }
+
+    #[test]
+    fn monitor_dispatches_media_to_mock_controller() {
+        let (mut app, controller) = app_with_mock_desktop(true);
+        feed_frame(
+            &mut app,
+            L1Frame::new(0, [0x07, 0x00, 0x03, 0x00, 0x01, 0x02]),
+        );
+
+        assert_eq!(
+            controller.media_actions(),
+            vec![openblaze_core::MediaAction::PlayPause]
+        );
+        assert_eq!(app.frames.len(), 1);
+        assert!(
+            app.log
+                .iter()
+                .any(|entry| entry.contains("media control: Play/Pause"))
+        );
+    }
+
+    #[test]
+    fn monitor_does_not_control_desktop_when_off() {
+        let (mut app, controller) = app_with_mock_desktop(false);
+        feed_frame(
+            &mut app,
+            L1Frame::new(0, [0x07, 0x00, 0x03, 0x00, 0x01, 0x03]),
+        );
+
+        assert!(controller.media_actions().is_empty());
+        assert_eq!(app.frames.len(), 1);
+    }
+
+    #[test]
+    fn find_phone_sets_visible_alert() {
+        let (mut app, controller) = app_with_mock_desktop(false);
+        feed_frame(&mut app, L1Frame::new(1, [0x02, 0x00, 0x3C, 0x00, 0x00]));
+
+        assert!(app.find_phone_alert);
+        assert_eq!(controller.find_phone_count(), 0);
+        assert!(
+            app.log
+                .iter()
+                .any(|entry| entry.contains("Find Phone request received"))
+        );
     }
 
     #[test]
