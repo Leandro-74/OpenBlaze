@@ -46,6 +46,16 @@ The `protocol::airsync` module parses the WeChat pedometer value: a flag byte, a
 
 
 
+### Desktop control
+
+The `desktop` module translates decoded `WatchEvent` values into operating-system actions through the `DesktopController` trait.
+
+- `windows.rs` uses `user32` `keybd_event` for media and volume keys and `MessageBeep` for find-phone.
+- `linux.rs` uses `playerctl` for media, `wpctl` with a `pactl` fallback for volume, and `notify-send` with a bell fallback for find-phone.
+- `unsupported.rs` returns a clear error on other platforms.
+
+The platform modules are selected with `#[cfg(target_os = ...)]`. `MockDesktopController` records actions in memory and is the only controller used by tests.
+
 ### Transport
 
 `BleTransport` is an asynchronous trait that describes the operations the applications need:

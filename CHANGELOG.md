@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openblaze-gui` live FitCloudPro monitor with reassembled L1/L2 frames, decoded events, and hidden sensitive values.
 - Confirmed media action byte mapping and L1 ACK round-trip documented in `docs/PROTOCOL.md`.
 - Typed `MediaAction` variants with readable names for the five confirmed media bytes.
+- `DesktopController` with isolated Windows, Linux, and unsupported implementations plus an offline mock controller.
 
 ### Fixed
 

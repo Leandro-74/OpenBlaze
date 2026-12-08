@@ -8,11 +8,13 @@
 //! default `ble` feature. Disable default features to build only the
 //! hardware-independent layer.
 
+pub mod desktop;
 pub mod error;
 pub mod model;
 pub mod protocol;
 pub mod transport;
 
+pub use desktop::{DesktopController, MockDesktopController, SystemDesktopController};
 pub use error::{Error, Result};
 pub use model::{
     BatteryStatus, DeviceInfo, GattCharacteristic, GattDescriptor, GattProfile, GattProperties,
