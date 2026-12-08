@@ -1,9 +1,11 @@
 //! Text and JSON rendering.
 
+use std::path::Path;
+
 use openblaze_core::protocol::gatt::{FITCLOUD_NOTIFY, WECHAT_PEDOMETER, describe_characteristic};
 use openblaze_core::{
-    DecodedWatchFrame, DeviceInfo, Error, GattProfile, L2Packet, Notification, Pedometer, Result,
-    Uuid, format_hex_bytes, parse_pedometer, printable_preview,
+    DecodedWatchFrame, DeviceInfo, Error, GattProfile, HealthSnapshot, HealthSummary, L2Packet,
+    Notification, Pedometer, Result, Uuid, format_hex_bytes, parse_pedometer, printable_preview,
 };
 use serde::Serialize;
 
@@ -47,6 +49,22 @@ struct WriteReport<'a> {
     data: String,
     mode: &'static str,
     notifications: &'a [NotificationValue],
+}
+
+#[derive(Serialize)]
+struct SyncHealthReport<'a> {
+    device_name: &'a str,
+    store: String,
+    snapshot: &'a HealthSnapshot,
+    previous: Option<&'a HealthSnapshot>,
+    steps_delta: Option<i64>,
+    snapshot_count: usize,
+}
+
+#[derive(Serialize)]
+struct HealthSummaryReport<'a> {
+    store: String,
+    summary: &'a HealthSummary,
 }
 
 /// A characteristic read result.
@@ -431,6 +449,108 @@ pub fn notification_lines(notifications: &[NotificationValue]) -> Vec<String> {
         .collect()
 }
 
+/// Renders a saved health snapshot as text.
+#[must_use]
+pub fn sync_health_text(
+    device_name: &str,
+    store: &Path,
+    snapshot: &HealthSnapshot,
+    previous: Option<&HealthSnapshot>,
+    steps_delta: Option<i64>,
+    snapshot_count: usize,
+) -> String {
+    let mut text = format!("Device: {device_name}\n");
+    text.push_str(&format!("Steps: {}\n", snapshot.steps));
+    if let Some(distance) = snapshot.distance_meters {
+        text.push_str(&format!("Distance: {distance} m\n"));
+    }
+    if let Some(calories) = snapshot.calories {
+        text.push_str(&format!("Calories: {calories}\n"));
+    }
+    text.push_str(&format!("Snapshots saved: {snapshot_count}\n"));
+    text.push_str(&format!("Store: {}\n", store.display()));
+
+    match (previous, steps_delta) {
+        (Some(previous), Some(delta)) => {
+            text.push_str(&format!("Previous steps: {}\n", previous.steps));
+            text.push_str(&format!("Steps delta: {delta:+}\n"));
+        }
+        _ => text.push_str("Steps delta: first snapshot\n"),
+    }
+    text
+}
+
+/// Prints a saved health snapshot as JSON.
+pub fn sync_health_json(
+    device_name: &str,
+    store: &Path,
+    snapshot: &HealthSnapshot,
+    previous: Option<&HealthSnapshot>,
+    steps_delta: Option<i64>,
+    snapshot_count: usize,
+) -> Result<()> {
+    let report = SyncHealthReport {
+        device_name,
+        store: store.display().to_string(),
+        snapshot,
+        previous,
+        steps_delta,
+        snapshot_count,
+    };
+    let json = serde_json::to_string_pretty(&report).map_err(serialization_error)?;
+    println!("{json}");
+    Ok(())
+}
+
+/// Renders a health history summary as text.
+#[must_use]
+pub fn health_summary_text(summary: &HealthSummary, store: &Path) -> String {
+    let mut text = format!("Store: {}\nSnapshots: {}\n", store.display(), summary.count);
+
+    let Some(latest) = &summary.latest else {
+        text.push_str("No health snapshots saved.\n");
+        return text;
+    };
+
+    text.push_str(&format!(
+        "Latest: {} steps at {} on {}\n",
+        latest.steps, latest.timestamp_unix_secs, latest.device_name
+    ));
+    if let Some(distance) = latest.distance_meters {
+        text.push_str(&format!("Distance: {distance} m\n"));
+    }
+    if let Some(calories) = latest.calories {
+        text.push_str(&format!("Calories: {calories}\n"));
+    }
+    match (&summary.previous, summary.steps_delta) {
+        (Some(previous), Some(delta)) => {
+            text.push_str(&format!(
+                "Previous: {} steps at {} on {}\n",
+                previous.steps, previous.timestamp_unix_secs, previous.device_name
+            ));
+            text.push_str(&format!("Steps delta: {delta:+}\n"));
+        }
+        _ => {
+            text.push_str("Previous: none\nSteps delta: n/a\n");
+        }
+    }
+    if let Some(max_steps) = summary.max_steps {
+        text.push_str(&format!("Peak steps: {max_steps}\n"));
+    }
+    text
+}
+
+/// Prints a health history summary as JSON.
+pub fn health_summary_json(summary: &HealthSummary, store: &Path) -> Result<()> {
+    let report = HealthSummaryReport {
+        store: store.display().to_string(),
+        summary,
+    };
+    let json = serde_json::to_string_pretty(&report).map_err(serialization_error)?;
+    println!("{json}");
+    Ok(())
+}
+
 fn serialization_error(error: serde_json::Error) -> Error {
     Error::Protocol(format!("failed to serialize output: {error}"))
 }
@@ -493,5 +613,84 @@ mod tests {
         let text = decoded_frame_text(&DecodedWatchFrame::from_l1(L1Frame::ack(4)));
         assert!(text.contains("ACK"));
         assert!(text.contains("seq=4"));
+    }
+
+    #[test]
+    fn sync_health_text_includes_delta_and_store() {
+        let snapshot = HealthSnapshot::new(
+            2_000,
+            "GTR 3 Pro",
+            Pedometer {
+                steps: 12_000,
+                distance_meters: Some(120),
+                calories: Some(240),
+            },
+        );
+        let previous = HealthSnapshot::new(
+            1_000,
+            "GTR 3 Pro",
+            Pedometer {
+                steps: 10_000,
+                distance_meters: Some(100),
+                calories: Some(200),
+            },
+        );
+        let store = Path::new("health.jsonl");
+
+        let text = sync_health_text(
+            "GTR 3 Pro",
+            store,
+            &snapshot,
+            Some(&previous),
+            Some(2_000),
+            2,
+        );
+
+        assert!(text.contains("Steps: 12000"));
+        assert!(text.contains("Distance: 120 m"));
+        assert!(text.contains("Calories: 240"));
+        assert!(text.contains("Snapshots saved: 2"));
+        assert!(text.contains("Steps delta: +2000"));
+        assert!(text.contains("health.jsonl"));
+    }
+
+    #[test]
+    fn health_summary_text_handles_empty_history() {
+        let summary = HealthSummary::default();
+        let text = health_summary_text(&summary, Path::new("health.jsonl"));
+
+        assert!(text.contains("Snapshots: 0"));
+        assert!(text.contains("No health snapshots saved."));
+        assert!(text.contains("health.jsonl"));
+    }
+
+    #[test]
+    fn health_summary_text_includes_peak_and_negative_delta() {
+        let summary = HealthSummary::from_snapshots(&[
+            HealthSnapshot::new(
+                1_000,
+                "GTR 3 Pro",
+                Pedometer {
+                    steps: 150,
+                    distance_meters: None,
+                    calories: None,
+                },
+            ),
+            HealthSnapshot::new(
+                2_000,
+                "GTR 3 Pro",
+                Pedometer {
+                    steps: 100,
+                    distance_meters: None,
+                    calories: None,
+                },
+            ),
+        ]);
+
+        let text = health_summary_text(&summary, Path::new("health.jsonl"));
+
+        assert!(text.contains("Snapshots: 2"));
+        assert!(text.contains("Steps delta: -50"));
+        assert!(text.contains("Peak steps: 150"));
     }
 }

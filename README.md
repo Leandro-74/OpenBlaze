@@ -22,6 +22,7 @@ The code is a Rust workspace with a hardware-independent core library, a command
 - Connect to a watch and dump every GATT service, characteristic, property, and descriptor.
 - Read characteristics, preview values as hex and UTF-8, and decode WeChat pedometer data.
 - Monitor notifications live, reassemble FitCloudPro L1/L2 frames, acknowledge data frames, decode named watch events, and optionally control desktop media.
+- Save pedometer snapshots to a local health history, summarize step trends, and export CSV or JSON.
 - Send FitCloudPro frames with CRC-16/ARC and optionally capture responses.
 - Write guarded hex payloads, with protection against accidental OTA and DFU writes.
 - Export results as JSON.
@@ -121,6 +122,27 @@ cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 30 --control
 
 `--control-desktop` acknowledges data frames automatically so the watch does not retransmit them. A retransmitted sequence number is still acknowledged but does not repeat the desktop action.
 
+Save a pedometer snapshot and print the step delta:
+
+```bash
+cargo run -p openblaze-cli -- sync-health --name "GTR 3 Pro"
+```
+
+Summarize the local history:
+
+```bash
+cargo run -p openblaze-cli -- health-summary
+```
+
+Export the history as CSV or JSON:
+
+```bash
+cargo run -p openblaze-cli -- export-health --format csv --output health.csv
+cargo run -p openblaze-cli -- export-health --format json
+```
+
+The health history is stored as JSON Lines. By default it lives in the platform data directory; set `OPENBLAZE_DATA_DIR` or pass `--store <PATH>` to use another file. Snapshots store the watch name, never its address.
+
 Send a FitCloudPro frame and capture responses:
 
 ```bash
@@ -151,12 +173,17 @@ cargo run -p openblaze-gui
 - **inspect**: connects to one device and prints its GATT profile. Select the device with `--address` or `--name`.
 - **read**: reads one characteristic with `--characteristic`, or every readable characteristic with `--all-readable`. Prints hex, a printable UTF-8 preview, and decoded pedometer steps for `0xFEA1`. Sensitive values (`0xFFD2`, `0xFEC9`) are skipped in an all-readable pass unless `--include-sensitive` is set.
 - **monitor**: subscribes to a characteristic, by default `0000ff03-0000-1000-8000-00805f9b34fb`, and processes notifications live. It prints raw packets, decoded FitCloudPro L1/L2 frames, and watch events for `--duration` seconds. Use `--ack` to acknowledge decoded data frames and `--control-desktop` to apply media and find-phone events to the desktop. `--control-desktop` also acknowledges automatically, and repeated sequence numbers are acknowledged without repeating the desktop action.
+- **sync-health**: connects to a watch, reads the `0xFEA1` pedometer, saves a snapshot with the current Unix timestamp, and prints the reading and step delta. Use `--store` to choose the history file and `--json` for JSON output.
+- **health-summary**: shows the snapshot count, latest and previous readings, step delta, and peak steps from the local history. Use `--store` and `--json` to choose the file and output format.
+- **export-health**: exports the history as CSV or JSON with `--format`, to stdout or to the `--output` path. Use `--store` to choose the history file.
 - **send-frame**: builds a FitCloudPro L2 packet from `--cmd`, `--key`, and `--value`, wraps it in an L1 frame with CRC-16/ARC, and writes it to the command channel. Use `--listen` to capture responses and `--ack` to acknowledge them.
 - **write**: writes `--data` as hex to a characteristic, by default `0000ff02-0000-1000-8000-00805f9b34fb`. Use `--without-response` to force a write without response, and `--listen` to capture responses. The command refuses OTA and DFU characteristics unless `--allow-unsafe` is set.
 - **--json**: prints the result as JSON instead of text.
 - **--timeout**: sets the discovery duration in seconds.
 - **--include-sensitive**: includes device-address values in an all-readable pass.
 - **--control-desktop**: applies media and find-phone watch events to the desktop during `monitor`.
+- **--store**: sets the health history file for `sync-health`, `health-summary`, and `export-health`.
+- **OPENBLAZE_DATA_DIR**: sets the directory used for the default `health.jsonl` path.
 - **OPENBLAZE_LOG**: sets the log filter, for example `OPENBLAZE_LOG=debug`.
 - **Desktop application**: scans, connects, shows known GATT names and named media events, hides sensitive values, monitors decoded FitCloudPro frames, acknowledges data frames, suppresses retransmitted events, shows a Find Phone alert, and has an optional desktop-media control toggle.
 

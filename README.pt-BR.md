@@ -22,6 +22,7 @@ O código é um workspace Rust com uma biblioteca central independente de hardwa
 - Conectar a um relógio e listar todos os serviços, características, propriedades e descritores GATT.
 - Ler características, mostrar valores em hex e UTF-8 e decodificar dados do pedômetro WeChat.
 - Monitorar notificações ao vivo, remontar quadros FitCloudPro L1/L2, confirmar quadros de dados, decodificar eventos nomeados do relógio e controlar mídia do desktop opcionalmente.
+- Salvar snapshots do pedômetro em um histórico local de saúde, resumir a evolução dos passos e exportar CSV ou JSON.
 - Enviar quadros FitCloudPro com CRC-16/ARC e capturar respostas opcionalmente.
 - Escrever dados hex com proteção contra escritas acidentais em OTA e DFU.
 - Exportar resultados em JSON.
@@ -121,6 +122,27 @@ cargo run -p openblaze-cli -- monitor --name "GTR 3 Pro" --duration 30 --control
 
 `--control-desktop` confirma quadros de dados automaticamente para o relógio parar de retransmiti-los. Um número de sequência retransmitido ainda é confirmado, mas não repete a ação no desktop.
 
+Salvar um snapshot do pedômetro e mostrar a diferença de passos:
+
+```bash
+cargo run -p openblaze-cli -- sync-health --name "GTR 3 Pro"
+```
+
+Resumir o histórico local:
+
+```bash
+cargo run -p openblaze-cli -- health-summary
+```
+
+Exportar o histórico como CSV ou JSON:
+
+```bash
+cargo run -p openblaze-cli -- export-health --format csv --output health.csv
+cargo run -p openblaze-cli -- export-health --format json
+```
+
+O histórico de saúde é armazenado como JSON Lines. Por padrão, ele fica no diretório de dados da plataforma; defina `OPENBLAZE_DATA_DIR` ou use `--store <PATH>` para outro arquivo. Os snapshots guardam o nome do relógio, nunca o endereço.
+
 Enviar um quadro FitCloudPro e capturar respostas:
 
 ```bash
@@ -151,12 +173,17 @@ cargo run -p openblaze-gui
 - **inspect**: conecta a um dispositivo e mostra o perfil GATT. Escolha o dispositivo com `--address` ou `--name`.
 - **read**: lê uma característica com `--characteristic`, ou todas as características com leitura com `--all-readable`. Mostra hex, uma prévia UTF-8 imprimível e os passos decodificados para `0xFEA1`. Valores sensíveis (`0xFFD2`, `0xFEC9`) são omitidos em uma leitura de todas, a menos que `--include-sensitive` seja usado.
 - **monitor**: assina uma característica, por padrão `0000ff03-0000-1000-8000-00805f9b34fb`, e processa notificações ao vivo. Mostra pacotes brutos, quadros FitCloudPro L1/L2 decodificados e eventos do relógio por `--duration` segundos. Use `--ack` para confirmar quadros de dados decodificados e `--control-desktop` para aplicar eventos de mídia e encontrar telefone no desktop. `--control-desktop` também confirma automaticamente, e números de sequência repetidos são confirmados sem repetir a ação no desktop.
+- **sync-health**: conecta a um relógio, lê o pedômetro em `0xFEA1`, salva um snapshot com o timestamp Unix atual e mostra a leitura e a diferença de passos. Use `--store` para escolher o arquivo do histórico e `--json` para saída JSON.
+- **health-summary**: mostra a quantidade de snapshots, as leituras mais recente e anterior, a diferença de passos e o pico de passos do histórico local. Use `--store` e `--json` para escolher o arquivo e o formato de saída.
+- **export-health**: exporta o histórico como CSV ou JSON com `--format`, para stdout ou para o caminho em `--output`. Use `--store` para escolher o arquivo do histórico.
 - **send-frame**: monta um pacote L2 FitCloudPro a partir de `--cmd`, `--key` e `--value`, envolve em um quadro L1 com CRC-16/ARC e escreve no canal de comandos. Use `--listen` para capturar respostas e `--ack` para confirmá-las.
 - **write**: envia `--data` em hex para uma característica, por padrão `0000ff02-0000-1000-8000-00805f9b34fb`. Use `--without-response` para forçar escrita sem resposta e `--listen` para capturar respostas. O comando recusa características de OTA e DFU, a menos que `--allow-unsafe` seja usado.
 - **--json**: mostra o resultado em JSON em vez de texto.
 - **--timeout**: define a duração da busca em segundos.
 - **--include-sensitive**: inclui valores de endereço de dispositivo em uma leitura de todas.
 - **--control-desktop**: aplica eventos de mídia e encontrar telefone do relógio no desktop durante o `monitor`.
+- **--store**: define o arquivo do histórico de saúde para `sync-health`, `health-summary` e `export-health`.
+- **OPENBLAZE_DATA_DIR**: define o diretório usado pelo caminho padrão `health.jsonl`.
 - **OPENBLAZE_LOG**: define o filtro de log, por exemplo `OPENBLAZE_LOG=debug`.
 - **Aplicativo desktop**: busca, conecta, mostra nomes GATT e eventos de mídia nomeados, oculta valores sensíveis, monitora quadros FitCloudPro decodificados, confirma quadros de dados, ignora eventos retransmitidos, mostra um alerta de Find Phone e tem um controle opcional de mídia do desktop.
 

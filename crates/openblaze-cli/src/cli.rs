@@ -1,6 +1,8 @@
 //! Command-line interface for OpenBlaze.
 
-use clap::{ArgGroup, Args, Parser, Subcommand};
+use std::path::PathBuf;
+
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 /// Default notification characteristic used by `monitor` and `write --listen`.
 pub const DEFAULT_NOTIFY_CHARACTERISTIC: &str = "0000ff03-0000-1000-8000-00805f9b34fb";
@@ -31,6 +33,12 @@ pub enum Command {
     Write(WriteArgs),
     /// Send a FitCloudPro L1/L2 frame and optionally capture responses.
     SendFrame(SendFrameArgs),
+    /// Read the pedometer, save a health snapshot, and print the step delta.
+    SyncHealth(SyncHealthArgs),
+    /// Summarize the local health history.
+    HealthSummary(HealthSummaryArgs),
+    /// Export the local health history as CSV or JSON.
+    ExportHealth(ExportHealthArgs),
 }
 
 /// Options for `scan`.
@@ -186,6 +194,60 @@ pub struct WriteArgs {
     /// Print the result as JSON.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Options for `sync-health`.
+#[derive(Debug, Args)]
+pub struct SyncHealthArgs {
+    /// Connection target.
+    #[command(flatten)]
+    pub target: TargetArgs,
+
+    /// Path to the health history file. Defaults to the platform data directory.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Options for `health-summary`.
+#[derive(Debug, Args)]
+pub struct HealthSummaryArgs {
+    /// Path to the health history file. Defaults to the platform data directory.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+
+    /// Print the result as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Export format for `export-health`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ExportFormat {
+    /// Comma-separated values.
+    #[default]
+    Csv,
+    /// Pretty-printed JSON array.
+    Json,
+}
+
+/// Options for `export-health`.
+#[derive(Debug, Args)]
+pub struct ExportHealthArgs {
+    /// Path to the health history file. Defaults to the platform data directory.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+
+    /// Export format.
+    #[arg(long, value_name = "FORMAT", value_enum, default_value = "csv")]
+    pub format: ExportFormat,
+
+    /// Write to this file instead of stdout.
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
 }
 
 /// Options for `send-frame`.
@@ -522,5 +584,78 @@ mod tests {
             DEFAULT_WRITE_CHARACTERISTIC,
             gatt::FITCLOUD_WRITE.to_string()
         );
+    }
+
+    #[test]
+    fn sync_health_accepts_target_store_and_json() {
+        let cli = Cli::try_parse_from([
+            "openblaze",
+            "sync-health",
+            "--name",
+            "gtr",
+            "--store",
+            "health.jsonl",
+            "--timeout",
+            "7",
+            "--json",
+        ])
+        .expect("sync-health should parse");
+        let Command::SyncHealth(args) = cli.command else {
+            panic!("expected sync-health command");
+        };
+        assert_eq!(args.target.name.as_deref(), Some("gtr"));
+        assert_eq!(args.store, Some(PathBuf::from("health.jsonl")));
+        assert_eq!(args.target.timeout, 7);
+        assert!(args.json);
+    }
+
+    #[test]
+    fn sync_health_requires_a_target() {
+        assert!(Cli::try_parse_from(["openblaze", "sync-health", "--json"]).is_err());
+    }
+
+    #[test]
+    fn health_summary_defaults() {
+        let cli = Cli::try_parse_from(["openblaze", "health-summary"])
+            .expect("health-summary should parse");
+        let Command::HealthSummary(args) = cli.command else {
+            panic!("expected health-summary command");
+        };
+        assert!(args.store.is_none());
+        assert!(!args.json);
+    }
+
+    #[test]
+    fn export_health_defaults_to_csv() {
+        let cli = Cli::try_parse_from(["openblaze", "export-health"])
+            .expect("export-health should parse");
+        let Command::ExportHealth(args) = cli.command else {
+            panic!("expected export-health command");
+        };
+        assert_eq!(args.format, ExportFormat::Csv);
+        assert!(args.output.is_none());
+    }
+
+    #[test]
+    fn export_health_accepts_json_and_output() {
+        let cli = Cli::try_parse_from([
+            "openblaze",
+            "export-health",
+            "--format",
+            "json",
+            "--output",
+            "health-export.json",
+        ])
+        .expect("export-health should parse");
+        let Command::ExportHealth(args) = cli.command else {
+            panic!("expected export-health command");
+        };
+        assert_eq!(args.format, ExportFormat::Json);
+        assert_eq!(args.output, Some(PathBuf::from("health-export.json")));
+    }
+
+    #[test]
+    fn export_health_rejects_unknown_format() {
+        assert!(Cli::try_parse_from(["openblaze", "export-health", "--format", "xml"]).is_err());
     }
 }

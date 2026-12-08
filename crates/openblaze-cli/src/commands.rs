@@ -1,16 +1,21 @@
 //! Command execution.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
-use openblaze_core::protocol::gatt::{self, FITCLOUD_NOTIFY, FITCLOUD_WRITE};
+use openblaze_core::protocol::gatt::{self, FITCLOUD_NOTIFY, FITCLOUD_WRITE, WECHAT_PEDOMETER};
 use openblaze_core::{
     BleTransport, BtleplugTransport, DecodedWatchFrame, DesktopController, DeviceInfo, Error,
-    FitCloudSession, GattProfile, L1Frame, L2Packet, Notification, NotificationStream, Result,
-    ScanFilter, SystemDesktopController, Uuid, WriteMode, collect_notifications, format_hex_bytes,
-    parse_hex_bytes,
+    FitCloudSession, GattProfile, HealthSnapshot, HealthStore, L1Frame, L2Packet, Notification,
+    NotificationStream, Pedometer, Result, ScanFilter, SystemDesktopController, Uuid, WriteMode,
+    collect_notifications, default_health_store_path, export_csv, export_json, format_hex_bytes,
+    now_unix_secs, parse_hex_bytes, parse_pedometer,
 };
 
-use crate::cli::{Command, InspectArgs, MonitorArgs, ReadArgs, SendFrameArgs, WriteArgs};
+use crate::cli::{
+    Command, ExportFormat, ExportHealthArgs, HealthSummaryArgs, InspectArgs, MonitorArgs, ReadArgs,
+    SendFrameArgs, SyncHealthArgs, WriteArgs,
+};
 use crate::output::{NotificationValue, ReadValue};
 
 /// Runs a parsed command.
@@ -22,6 +27,9 @@ pub async fn run(command: Command) -> Result<()> {
         Command::Monitor(args) => monitor(args).await,
         Command::Write(args) => write(args).await,
         Command::SendFrame(args) => send_frame(args).await,
+        Command::SyncHealth(args) => sync_health(args).await,
+        Command::HealthSummary(args) => health_summary(args),
+        Command::ExportHealth(args) => export_health(args),
     }
 }
 
@@ -407,6 +415,172 @@ async fn send_frame_flow<T: BleTransport + ?Sized>(
     Ok((sequence, frames, acks_sent))
 }
 
+#[derive(Debug)]
+struct SyncHealthOutcome {
+    snapshot: HealthSnapshot,
+    previous: Option<HealthSnapshot>,
+    steps_delta: Option<i64>,
+    count: usize,
+}
+
+async fn sync_health(args: SyncHealthArgs) -> Result<()> {
+    let store = open_health_store(args.store)?;
+    let transport = BtleplugTransport::new().await?;
+    let (device, profile) = scan_and_connect(
+        &transport,
+        args.target.address.as_deref(),
+        args.target.name.as_deref(),
+        args.target.min_rssi,
+        args.target.timeout,
+    )
+    .await?;
+
+    let result = sync_health_snapshot(&transport, &device, &profile, &store, now_unix_secs()).await;
+    transport.disconnect().await?;
+    let outcome = result?;
+    let device_name = health_device_name(&device);
+
+    if args.json {
+        crate::output::sync_health_json(
+            &device_name,
+            store.path(),
+            &outcome.snapshot,
+            outcome.previous.as_ref(),
+            outcome.steps_delta,
+            outcome.count,
+        )
+    } else {
+        print!(
+            "{}",
+            crate::output::sync_health_text(
+                &device_name,
+                store.path(),
+                &outcome.snapshot,
+                outcome.previous.as_ref(),
+                outcome.steps_delta,
+                outcome.count,
+            )
+        );
+        Ok(())
+    }
+}
+
+async fn sync_health_snapshot<T: BleTransport>(
+    transport: &T,
+    device: &DeviceInfo,
+    profile: &GattProfile,
+    store: &HealthStore,
+    timestamp_unix_secs: u64,
+) -> Result<SyncHealthOutcome> {
+    let pedometer = read_pedometer(transport, profile).await?;
+    let snapshot = HealthSnapshot::new(timestamp_unix_secs, health_device_name(device), pedometer);
+    let snapshots = store.load_all()?;
+    let previous = snapshots.last().cloned();
+    let steps_delta = previous
+        .as_ref()
+        .map(|previous| i64::from(snapshot.steps) - i64::from(previous.steps));
+    store.append(&snapshot)?;
+
+    Ok(SyncHealthOutcome {
+        snapshot,
+        previous,
+        steps_delta,
+        count: snapshots.len() + 1,
+    })
+}
+
+async fn read_pedometer<T: BleTransport>(
+    transport: &T,
+    profile: &GattProfile,
+) -> Result<Pedometer> {
+    let Some(characteristic) = profile.characteristic(WECHAT_PEDOMETER) else {
+        return Err(Error::CharacteristicNotFound(WECHAT_PEDOMETER));
+    };
+    if !characteristic.properties.read {
+        return Err(Error::UnsupportedOperation {
+            uuid: WECHAT_PEDOMETER,
+            operation: "read",
+        });
+    }
+
+    let value = transport.read(WECHAT_PEDOMETER).await?;
+    parse_pedometer(&value)
+}
+
+fn health_device_name(device: &DeviceInfo) -> String {
+    device
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Unknown device")
+        .to_string()
+}
+
+fn open_health_store(path: Option<PathBuf>) -> Result<HealthStore> {
+    match path {
+        Some(path) => Ok(HealthStore::new(path)),
+        None => Ok(HealthStore::new(default_health_store_path()?)),
+    }
+}
+
+fn health_summary(args: HealthSummaryArgs) -> Result<()> {
+    let store = open_health_store(args.store)?;
+    let summary = store.summarize()?;
+
+    if args.json {
+        crate::output::health_summary_json(&summary, store.path())
+    } else {
+        print!(
+            "{}",
+            crate::output::health_summary_text(&summary, store.path())
+        );
+        Ok(())
+    }
+}
+
+fn export_health(args: ExportHealthArgs) -> Result<()> {
+    let store = open_health_store(args.store)?;
+    let snapshots = store.load_all()?;
+    let content = match args.format {
+        ExportFormat::Csv => export_csv(&snapshots),
+        ExportFormat::Json => export_json(&snapshots)?,
+    };
+
+    match args.output {
+        Some(path) => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    Error::Storage(format!(
+                        "failed to create the export directory {}: {error}",
+                        parent.display()
+                    ))
+                })?;
+            }
+            std::fs::write(&path, content).map_err(|error| {
+                Error::Storage(format!(
+                    "failed to write the export file {}: {error}",
+                    path.display()
+                ))
+            })?;
+            println!(
+                "Exported {} snapshot(s) to {}.",
+                snapshots.len(),
+                path.display()
+            );
+        }
+        None => {
+            print!("{content}");
+            if !content.ends_with('\n') {
+                println!();
+            }
+        }
+    }
+    Ok(())
+}
+
 fn build_packet(command: &str, key: &str, value: Option<&str>) -> Result<L2Packet> {
     let command = parse_hex_byte(command)?;
     let key = parse_hex_byte(key)?;
@@ -573,6 +747,9 @@ fn select_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use openblaze_core::{
         GattCharacteristic, GattProperties, GattService, L1Frame, MediaAction,
         MockDesktopController, MockTransport,
@@ -623,6 +800,61 @@ mod tests {
                 ],
             }],
         }
+    }
+
+    fn health_profile() -> GattProfile {
+        GattProfile {
+            services: vec![GattService {
+                uuid: gatt::WECHAT_SPORT_SERVICE,
+                characteristics: vec![GattCharacteristic {
+                    uuid: WECHAT_PEDOMETER,
+                    properties: GattProperties {
+                        read: true,
+                        ..GattProperties::default()
+                    },
+                    descriptors: Vec::new(),
+                }],
+            }],
+        }
+    }
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock should be after the Unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "openblaze-cli-test-{label}-{}-{nanos}-{counter}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("temporary directory should be created");
+            Self { path }
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.path.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn pedometer_payload(steps: u32, distance: u32, calories: u32) -> Vec<u8> {
+        let mut payload = vec![0x07];
+        for value in [steps, distance, calories] {
+            payload.extend_from_slice(&value.to_le_bytes()[..3]);
+        }
+        payload
     }
 
     fn command_profile() -> GattProfile {
@@ -973,5 +1205,127 @@ mod tests {
                 (FITCLOUD_WRITE, L1Frame::ack(1).encode().expect("ack")),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn sync_health_persists_snapshots_without_device_address() {
+        let temp = TempDir::new("sync-health");
+        let store = HealthStore::new(temp.join("health.jsonl"));
+        let profile = health_profile();
+        let device = device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF");
+
+        let first_transport = MockTransport::new(vec![device.clone()], profile.clone())
+            .with_read(WECHAT_PEDOMETER, pedometer_payload(10_000, 100, 200));
+        first_transport
+            .connect(device.id.clone())
+            .await
+            .expect("connect");
+        let first = sync_health_snapshot(&first_transport, &device, &profile, &store, 1_000)
+            .await
+            .expect("first sync");
+
+        assert_eq!(first.snapshot.steps, 10_000);
+        assert_eq!(first.snapshot.distance_meters, Some(100));
+        assert_eq!(first.snapshot.calories, Some(200));
+        assert_eq!(first.snapshot.device_name, "GTR 3 Pro");
+        assert!(first.previous.is_none());
+        assert!(first.steps_delta.is_none());
+        assert_eq!(first.count, 1);
+
+        let second_transport = MockTransport::new(vec![device.clone()], profile.clone())
+            .with_read(WECHAT_PEDOMETER, pedometer_payload(12_000, 120, 240));
+        second_transport
+            .connect(device.id.clone())
+            .await
+            .expect("connect");
+        let second = sync_health_snapshot(&second_transport, &device, &profile, &store, 2_000)
+            .await
+            .expect("second sync");
+
+        assert_eq!(second.snapshot.steps, 12_000);
+        assert_eq!(
+            second.previous.as_ref().map(|snapshot| snapshot.steps),
+            Some(10_000)
+        );
+        assert_eq!(second.steps_delta, Some(2_000));
+        assert_eq!(second.count, 2);
+
+        assert_eq!(
+            store.load_all().expect("load"),
+            vec![first.snapshot, second.snapshot]
+        );
+        let history = std::fs::read_to_string(store.path()).expect("history");
+        assert!(!history.contains("AA:BB:CC:DD:EE:FF"));
+        assert!(history.contains("GTR 3 Pro"));
+    }
+
+    #[tokio::test]
+    async fn sync_health_rejects_missing_pedometer_characteristic() {
+        let temp = TempDir::new("sync-health-missing");
+        let store = HealthStore::new(temp.join("health.jsonl"));
+        let profile = GattProfile {
+            services: Vec::new(),
+        };
+        let device = device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF");
+        let transport = MockTransport::new(vec![device.clone()], profile.clone());
+        transport.connect(device.id.clone()).await.expect("connect");
+
+        let error = sync_health_snapshot(&transport, &device, &profile, &store, 1_000)
+            .await
+            .expect_err("missing characteristic");
+
+        assert!(matches!(error, Error::CharacteristicNotFound(_)));
+        assert!(store.load_all().expect("load").is_empty());
+    }
+
+    #[test]
+    fn health_device_name_never_uses_the_address() {
+        let mut unnamed = device("Unnamed", "AA:BB:CC:DD:EE:FF");
+        unnamed.name = None;
+        assert_eq!(health_device_name(&unnamed), "Unknown device");
+        assert_eq!(
+            health_device_name(&device("GTR 3 Pro", "AA:BB:CC:DD:EE:FF")),
+            "GTR 3 Pro"
+        );
+    }
+
+    #[test]
+    fn export_health_writes_csv_and_json_to_output() {
+        let temp = TempDir::new("export-health");
+        let store = HealthStore::new(temp.join("health.jsonl"));
+        let snapshot = HealthSnapshot::new(
+            1_000,
+            "GTR, \"Pro\"",
+            Pedometer {
+                steps: 10,
+                distance_meters: None,
+                calories: None,
+            },
+        );
+        store.append(&snapshot).expect("append");
+
+        let csv_path = temp.join("health.csv");
+        export_health(ExportHealthArgs {
+            store: Some(store.path().to_path_buf()),
+            format: ExportFormat::Csv,
+            output: Some(csv_path.clone()),
+        })
+        .expect("csv export");
+        let csv = std::fs::read_to_string(csv_path).expect("csv");
+        assert!(
+            csv.starts_with("timestamp_unix_secs,device_name,steps,distance_meters,calories\n")
+        );
+        assert!(csv.contains("\"GTR, \"\"Pro\"\"\",10,,"));
+
+        let json_path = temp.join("health.json");
+        export_health(ExportHealthArgs {
+            store: Some(store.path().to_path_buf()),
+            format: ExportFormat::Json,
+            output: Some(json_path.clone()),
+        })
+        .expect("json export");
+        let json = std::fs::read_to_string(json_path).expect("json");
+        let decoded: Vec<HealthSnapshot> = serde_json::from_str(&json).expect("decode");
+        assert_eq!(decoded, vec![snapshot]);
     }
 }
