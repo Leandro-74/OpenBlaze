@@ -34,7 +34,7 @@ A pure codec for the confirmed FitCloudPro L1/L2 protocol. Encoding and decoding
 
 The L1 layer uses an 8-byte big-endian header with magic `0xAB`, flags, payload length, CRC-16/ARC, and sequence ID. The checksum covers only the L2 payload. `L1Frame` encodes and decodes complete frames, while `L1Reassembler` accepts BLE notification chunks in order and emits a frame when the header and payload are complete. Errors reset the reassembler so the next valid header is accepted.
 
-The L2 layer carries a command byte, a version byte, and key-value entries with 16-bit big-endian lengths. `L2Packet` encodes and decodes packets, `WatchEvent` maps known command-key pairs to media-control and find-phone events, and `DecodedWatchFrame` combines an L1 frame with its decoded L2 packet and event.
+The L2 layer carries a command byte, a version byte, and key-value entries with 16-bit big-endian lengths. `L2Packet` encodes and decodes packets, `WatchEvent` maps known command-key pairs to media-control and find-phone events, and `DecodedWatchFrame` combines an L1 frame with its decoded L2 packet and event. `MediaAction` maps the five confirmed media bytes to typed actions with readable names and preserves unknown bytes.
 
 `crc16_arc` implements CRC-16/ARC in pure Rust. All six captured CRC vectors and multi-chunk reassembly cases are covered by unit tests.
 

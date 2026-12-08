@@ -966,12 +966,12 @@ mod tests {
         assert_eq!(app.frames.len(), 1);
         assert_eq!(
             app.frames[0].event.as_ref().map(|event| event.label()),
-            Some("media control 0x02".to_string())
+            Some("media control: Play/Pause".to_string())
         );
         assert!(
             app.log
                 .last()
-                .is_some_and(|entry| entry.contains("media control 0x02"))
+                .is_some_and(|entry| entry.contains("media control: Play/Pause"))
         );
     }
 

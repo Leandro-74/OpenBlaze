@@ -12,5 +12,5 @@ pub use airsync::{Pedometer, parse_pedometer};
 pub use crc::crc16_arc;
 pub use hex::{format_hex_bytes, parse_hex_bytes, printable_preview};
 pub use l1::{L1_HEADER_LEN, L1_MAGIC, L1_MAX_PAYLOAD_LEN, L1Flags, L1Frame, L1Reassembler};
-pub use l2::{DecodedWatchFrame, L2Entry, L2Packet, WatchEvent};
+pub use l2::{DecodedWatchFrame, L2Entry, L2Packet, MediaAction, WatchEvent};
 pub use session::FitCloudSession;

@@ -126,14 +126,69 @@ impl L2Packet {
     }
 }
 
+/// A media action reported by the watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaAction {
+    /// Play or pause the current track.
+    PlayPause,
+    /// Skip to the next track.
+    Next,
+    /// Return to the previous track.
+    Previous,
+    /// Increase the volume.
+    VolumeUp,
+    /// Decrease the volume.
+    VolumeDown,
+    /// An action byte this decoder does not recognize.
+    Unknown(u8),
+}
+
+impl MediaAction {
+    /// Maps a raw action byte to a typed action.
+    #[must_use]
+    pub const fn from_byte(byte: u8) -> Self {
+        match byte {
+            0x02 => Self::PlayPause,
+            0x03 => Self::Next,
+            0x04 => Self::Previous,
+            0x05 => Self::VolumeUp,
+            0x06 => Self::VolumeDown,
+            other => Self::Unknown(other),
+        }
+    }
+
+    /// Returns the raw action byte.
+    #[must_use]
+    pub const fn to_byte(self) -> u8 {
+        match self {
+            Self::PlayPause => 0x02,
+            Self::Next => 0x03,
+            Self::Previous => 0x04,
+            Self::VolumeUp => 0x05,
+            Self::VolumeDown => 0x06,
+            Self::Unknown(byte) => byte,
+        }
+    }
+}
+
+impl std::fmt::Display for MediaAction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PlayPause => formatter.write_str("Play/Pause"),
+            Self::Next => formatter.write_str("Next Track"),
+            Self::Previous => formatter.write_str("Previous Track"),
+            Self::VolumeUp => formatter.write_str("Volume Up"),
+            Self::VolumeDown => formatter.write_str("Volume Down"),
+            Self::Unknown(byte) => write!(formatter, "Unknown media action 0x{byte:02X}"),
+        }
+    }
+}
+
 /// A decoded event from the watch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WatchEvent {
-    /// A media control action byte.
-    MediaControl {
-        /// Raw action byte observed in the packet.
-        action: u8,
-    },
+    /// A media control action.
+    MediaControl(MediaAction),
     /// A find-phone request.
     FindPhone,
     /// An event this decoder does not recognize yet.
@@ -156,9 +211,7 @@ impl WatchEvent {
             && let Some(entry) = packet.entries.iter().find(|entry| entry.key == 0x03)
             && entry.value.len() == 1
         {
-            return Self::MediaControl {
-                action: entry.value[0],
-            };
+            return Self::MediaControl(MediaAction::from_byte(entry.value[0]));
         }
 
         if packet.command == 0x02
@@ -180,7 +233,7 @@ impl WatchEvent {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::MediaControl { action } => format!("media control 0x{action:02X}"),
+            Self::MediaControl(action) => format!("media control: {action}"),
             Self::FindPhone => "find phone".to_string(),
             Self::Unknown { command, .. } => {
                 format!("unknown event command 0x{command:02X}")
@@ -271,7 +324,7 @@ mod tests {
         assert_eq!(packet.entries[0].value, vec![0x02]);
         assert_eq!(
             WatchEvent::decode(&packet),
-            WatchEvent::MediaControl { action: 0x02 }
+            WatchEvent::MediaControl(MediaAction::PlayPause)
         );
     }
 
@@ -317,6 +370,36 @@ mod tests {
                 entries: packet.entries.clone(),
             }
         );
+    }
+
+    #[test]
+    fn media_actions_map_all_confirmed_bytes() {
+        let cases = [
+            (0x02, MediaAction::PlayPause, "Play/Pause"),
+            (0x03, MediaAction::Next, "Next Track"),
+            (0x04, MediaAction::Previous, "Previous Track"),
+            (0x05, MediaAction::VolumeUp, "Volume Up"),
+            (0x06, MediaAction::VolumeDown, "Volume Down"),
+        ];
+        for (byte, action, label) in cases {
+            assert_eq!(MediaAction::from_byte(byte), action);
+            assert_eq!(action.to_byte(), byte);
+            assert_eq!(action.to_string(), label);
+        }
+    }
+
+    #[test]
+    fn media_actions_keep_unknown_bytes() {
+        let action = MediaAction::from_byte(0x42);
+        assert_eq!(action, MediaAction::Unknown(0x42));
+        assert_eq!(action.to_byte(), 0x42);
+        assert_eq!(action.to_string(), "Unknown media action 0x42");
+    }
+
+    #[test]
+    fn media_event_labels_are_readable() {
+        let event = WatchEvent::MediaControl(MediaAction::VolumeUp);
+        assert_eq!(event.label(), "media control: Volume Up");
     }
 
     #[test]

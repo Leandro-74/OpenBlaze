@@ -485,7 +485,7 @@ mod tests {
         let text = decoded_frame_text(&decoded);
         assert!(text.contains("DATA"));
         assert!(text.contains("command=0x07"));
-        assert!(text.contains("media control 0x02"));
+        assert!(text.contains("media control: Play/Pause"));
     }
 
     #[test]
