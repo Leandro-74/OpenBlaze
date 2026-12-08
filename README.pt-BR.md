@@ -28,6 +28,7 @@ O código é um workspace Rust com uma biblioteca central independente de hardwa
 - Exportar resultados em JSON.
 - Montar mensagens FitCloudPro com uma camada de protocolo pura coberta por testes unitários.
 - Monitorar notificações ao vivo no aplicativo desktop, confirmar quadros FitCloudPro, ignorar eventos retransmitidos e mostrar eventos do relógio.
+- Sincronizar o pedômetro do relógio pelo aplicativo desktop e manter um histórico local de saúde.
 
 ## Requisitos
 
@@ -161,6 +162,8 @@ Iniciar o aplicativo desktop:
 cargo run -p openblaze-gui
 ```
 
+Conecte ao relógio e pressione `Sync Health` para ler o pedômetro, salvar um snapshot e mostrar os passos, a distância, as calorias e a quantidade de snapshots salvos. O aplicativo desktop usa o mesmo caminho de histórico de saúde que a CLI; defina `OPENBLAZE_DATA_DIR` antes de iniciá-lo para usar outro diretório.
+
 ### Primeira execução
 
 1. Pressione `Scan` e aguarde os dispositivos BLE próximos.
@@ -185,7 +188,7 @@ cargo run -p openblaze-gui
 - **--store**: define o arquivo do histórico de saúde para `sync-health`, `health-summary` e `export-health`.
 - **OPENBLAZE_DATA_DIR**: define o diretório usado pelo caminho padrão `health.jsonl`.
 - **OPENBLAZE_LOG**: define o filtro de log, por exemplo `OPENBLAZE_LOG=debug`.
-- **Aplicativo desktop**: busca, conecta, mostra nomes GATT e eventos de mídia nomeados, oculta valores sensíveis, monitora quadros FitCloudPro decodificados, confirma quadros de dados, ignora eventos retransmitidos, mostra um alerta de Find Phone e tem um controle opcional de mídia do desktop.
+- **Aplicativo desktop**: busca, conecta, mostra nomes GATT e eventos de mídia nomeados, oculta valores sensíveis, monitora quadros FitCloudPro decodificados, confirma quadros de dados, ignora eventos retransmitidos, sincroniza snapshots do pedômetro com `Sync Health`, mostra um alerta de Find Phone e tem um controle opcional de mídia do desktop.
 
 ## Estrutura do projeto
 

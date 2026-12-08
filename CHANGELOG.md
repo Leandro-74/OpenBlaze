@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GUI desktop-media control toggle, named media events, and a visible Find Phone alert, with offline mock-controller tests.
 - Local health snapshot storage with JSON Lines persistence, summaries, and CSV/JSON exporters in `openblaze-core`.
 - CLI `sync-health`, `health-summary`, and `export-health` commands with a configurable local history file and text or JSON output.
+- GUI `Sync Health` action that saves pedometer snapshots and displays the latest values and saved snapshot count.
 
 ### Fixed
 

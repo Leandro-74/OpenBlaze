@@ -12,9 +12,9 @@ use openblaze_core::protocol::gatt::{
 };
 use openblaze_core::{
     BleTransport, BtleplugTransport, DecodedWatchFrame, DesktopController, DeviceInfo, GattProfile,
-    L1Frame, L1Reassembler, Notification, Pedometer, ScanFilter, SystemDesktopController, Uuid,
-    WatchEvent, WriteMode, collect_notifications, format_hex_bytes, parse_pedometer,
-    printable_preview,
+    HealthSnapshot, HealthStore, L1Frame, L1Reassembler, Notification, Pedometer, ScanFilter,
+    SystemDesktopController, Uuid, WatchEvent, WriteMode, collect_notifications,
+    default_health_store_path, format_hex_bytes, now_unix_secs, parse_pedometer, printable_preview,
 };
 
 /// Scan duration used by the application.
@@ -82,6 +82,10 @@ pub struct OpenBlaze {
     control_desktop: bool,
     last_data_sequence: Option<u16>,
     find_phone_alert: bool,
+    health_store: Option<HealthStore>,
+    health_store_error: Option<String>,
+    health_latest: Option<HealthSnapshot>,
+    health_snapshot_count: usize,
     status: Status,
     connected: bool,
     log: Vec<String>,
@@ -90,6 +94,10 @@ pub struct OpenBlaze {
 
 impl Default for OpenBlaze {
     fn default() -> Self {
+        let (health_store, health_store_error) = match default_health_store_path() {
+            Ok(path) => (Some(HealthStore::new(path)), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         Self {
             transport: None,
             devices: Vec::new(),
@@ -103,6 +111,10 @@ impl Default for OpenBlaze {
             control_desktop: false,
             last_data_sequence: None,
             find_phone_alert: false,
+            health_store,
+            health_store_error,
+            health_latest: None,
+            health_snapshot_count: 0,
             status: Status::default(),
             connected: false,
             log: Vec::new(),
@@ -156,6 +168,17 @@ impl ReadDisplay {
     }
 }
 
+/// Outcome of a health sync.
+#[derive(Debug, Clone)]
+pub struct HealthSyncResult {
+    /// Saved snapshot.
+    pub snapshot: HealthSnapshot,
+    /// Step difference from the previous snapshot.
+    pub steps_delta: Option<i64>,
+    /// Number of snapshots in the history after saving.
+    pub count: usize,
+}
+
 /// User actions and asynchronous results.
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -196,6 +219,10 @@ pub enum Message {
     MonitorStopped(Result<(), String>),
     /// L1 ACK writes finished.
     AckSent(Result<(), String>),
+    /// Read the pedometer and save a health snapshot.
+    SyncHealth,
+    /// The health sync finished.
+    SyncHealthFinished(Result<HealthSyncResult, String>),
     /// Toggle desktop media and alert control.
     ToggleDesktopControl,
 }
@@ -295,6 +322,8 @@ impl OpenBlaze {
                 self.frames.clear();
                 self.last_data_sequence = None;
                 self.find_phone_alert = false;
+                self.health_latest = None;
+                self.health_snapshot_count = 0;
                 let services = self
                     .profile
                     .as_ref()
@@ -311,6 +340,8 @@ impl OpenBlaze {
                 self.frames.clear();
                 self.last_data_sequence = None;
                 self.find_phone_alert = false;
+                self.health_latest = None;
+                self.health_snapshot_count = 0;
                 self.status = Status::Error(error.clone());
                 self.log(format!("Connection failed: {error}"));
                 Task::none()
@@ -345,6 +376,8 @@ impl OpenBlaze {
                 self.frames.clear();
                 self.last_data_sequence = None;
                 self.find_phone_alert = false;
+                self.health_latest = None;
+                self.health_snapshot_count = 0;
                 self.status = Status::Ready;
                 self.log("Disconnected.");
                 Task::none()
@@ -522,6 +555,45 @@ impl OpenBlaze {
                 self.log(format!("ACK write failed: {error}"));
                 Task::none()
             }
+            Message::SyncHealth => {
+                if !self.connected || self.status.is_busy() {
+                    self.log("Health sync ignored: connect to a device first.");
+                    return Task::none();
+                }
+                let Some(transport) = self.transport.clone() else {
+                    self.log("Health sync failed: Bluetooth is not initialized.");
+                    return Task::none();
+                };
+                let Some(store) = self.health_store.clone() else {
+                    let error = self
+                        .health_store_error
+                        .clone()
+                        .unwrap_or_else(|| "health store is unavailable".to_string());
+                    self.log(format!("Health sync failed: {error}"));
+                    return Task::none();
+                };
+
+                let device_name = self.selected_device_name();
+                self.log("Reading health data from 0xFEA1...");
+                Task::perform(
+                    async move {
+                        read_health_snapshot(&*transport, &store, device_name, now_unix_secs())
+                            .await
+                    },
+                    Message::SyncHealthFinished,
+                )
+            }
+            Message::SyncHealthFinished(Ok(result)) => {
+                let label = health_sync_label(&result);
+                self.health_latest = Some(result.snapshot);
+                self.health_snapshot_count = result.count;
+                self.log(label);
+                Task::none()
+            }
+            Message::SyncHealthFinished(Err(error)) => {
+                self.log(format!("Health sync failed: {error}"));
+                Task::none()
+            }
             Message::ToggleDesktopControl => {
                 self.control_desktop = !self.control_desktop;
                 if self.control_desktop {
@@ -673,6 +745,9 @@ impl OpenBlaze {
         );
         let stop_monitor =
             button("Stop").on_press_maybe(self.monitoring.then_some(Message::StopMonitor));
+        let sync_health = button("Sync Health")
+            .on_press_maybe((!busy && self.connected).then_some(Message::SyncHealth));
+        let health = text(self.health_label()).size(14);
         let desktop_toggle = button(if self.control_desktop {
             "Desktop control: ON"
         } else {
@@ -711,6 +786,7 @@ impl OpenBlaze {
                 ]
                 .spacing(10),
                 alert,
+                row![sync_health, health].spacing(10),
                 text(format!("Selected: {selected}")),
                 scrollable(profile).height(Length::Fixed(260.0)),
                 text("Decoded frames").size(18),
@@ -725,6 +801,40 @@ impl OpenBlaze {
         .padding(12);
 
         row![left, right].spacing(10).padding(10).into()
+    }
+
+    fn selected_device_name(&self) -> String {
+        self.selected
+            .as_ref()
+            .and_then(|id| self.devices.iter().find(|device| &device.id == id))
+            .and_then(|device| device.name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Unknown device")
+            .to_string()
+    }
+
+    fn health_label(&self) -> String {
+        if self.health_store.is_none() {
+            return self.health_store_error.as_ref().map_or_else(
+                || "Health: storage unavailable".to_string(),
+                |error| format!("Health: storage unavailable ({error})"),
+            );
+        }
+
+        let Some(snapshot) = &self.health_latest else {
+            return "Health: no snapshot synced yet.".to_string();
+        };
+
+        let mut label = format!("Health: {} steps", snapshot.steps);
+        if let Some(distance) = snapshot.distance_meters {
+            label.push_str(&format!("  {distance} m"));
+        }
+        if let Some(calories) = snapshot.calories {
+            label.push_str(&format!("  {calories} cal"));
+        }
+        label.push_str(&format!("  snapshots: {}", self.health_snapshot_count));
+        label
     }
 
     fn log(&mut self, message: impl Into<String>) {
@@ -825,6 +935,57 @@ fn ack_task(transport: Arc<BtleplugTransport>, sequences: Vec<u16>) -> Task<Mess
     )
 }
 
+async fn read_health_snapshot<T: BleTransport + ?Sized>(
+    transport: &T,
+    store: &HealthStore,
+    device_name: String,
+    timestamp_unix_secs: u64,
+) -> Result<HealthSyncResult, String> {
+    let value = transport
+        .read(WECHAT_PEDOMETER)
+        .await
+        .map_err(|error| error.to_string())?;
+    let pedometer = parse_pedometer(&value).map_err(|error| error.to_string())?;
+    persist_health_snapshot(store, &device_name, pedometer, timestamp_unix_secs)
+        .map_err(|error| error.to_string())
+}
+
+fn persist_health_snapshot(
+    store: &HealthStore,
+    device_name: &str,
+    pedometer: Pedometer,
+    timestamp_unix_secs: u64,
+) -> openblaze_core::Result<HealthSyncResult> {
+    let snapshot = HealthSnapshot::new(timestamp_unix_secs, device_name, pedometer);
+    let snapshots = store.load_all()?;
+    let previous = snapshots.last();
+    let steps_delta =
+        previous.map(|previous| i64::from(snapshot.steps) - i64::from(previous.steps));
+    store.append(&snapshot)?;
+
+    Ok(HealthSyncResult {
+        snapshot,
+        steps_delta,
+        count: snapshots.len() + 1,
+    })
+}
+
+fn health_sync_label(result: &HealthSyncResult) -> String {
+    let mut label = format!("Health snapshot saved: steps={}", result.snapshot.steps);
+    if let Some(distance) = result.snapshot.distance_meters {
+        label.push_str(&format!(" distance={distance} m"));
+    }
+    if let Some(calories) = result.snapshot.calories {
+        label.push_str(&format!(" calories={calories}"));
+    }
+    label.push_str(&format!(" snapshots={}", result.count));
+    match result.steps_delta {
+        Some(delta) => label.push_str(&format!(" delta={delta:+}")),
+        None => label.push_str(" delta=first"),
+    }
+    label
+}
+
 fn monitor_stop_task(transport: Arc<BtleplugTransport>) -> Task<Message> {
     Task::perform(
         async move {
@@ -852,11 +1013,16 @@ fn scan_task(transport: Arc<BtleplugTransport>, filter: ScanFilter) -> Task<Mess
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use openblaze_core::GattCharacteristic;
     use openblaze_core::GattProperties;
     use openblaze_core::GattService;
     use openblaze_core::L1Frame;
     use openblaze_core::MockDesktopController;
+    use openblaze_core::MockTransport;
     use openblaze_core::protocol::gatt;
 
     fn device(id: &str, name: &str) -> DeviceInfo {
@@ -883,6 +1049,61 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    fn health_profile() -> GattProfile {
+        GattProfile {
+            services: vec![GattService {
+                uuid: gatt::WECHAT_SPORT_SERVICE,
+                characteristics: vec![GattCharacteristic {
+                    uuid: gatt::WECHAT_PEDOMETER,
+                    properties: GattProperties {
+                        read: true,
+                        ..GattProperties::default()
+                    },
+                    descriptors: Vec::new(),
+                }],
+            }],
+        }
+    }
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock should be after the Unix epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "openblaze-gui-test-{label}-{}-{nanos}-{counter}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("temporary directory should be created");
+            Self { path }
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.path.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn pedometer_payload(steps: u32, distance: u32, calories: u32) -> Vec<u8> {
+        let mut payload = vec![0x07];
+        for value in [steps, distance, calories] {
+            payload.extend_from_slice(&value.to_le_bytes()[..3]);
+        }
+        payload
     }
 
     #[test]
@@ -1245,6 +1466,122 @@ mod tests {
                 .iter()
                 .any(|entry| entry.contains("Find Phone request received"))
         );
+    }
+
+    #[tokio::test]
+    async fn read_health_snapshot_persists_without_device_address() {
+        let temp = TempDir::new("health");
+        let store = HealthStore::new(temp.join("health.jsonl"));
+        let profile = health_profile();
+        let device = device("01", "GTR 3 Pro");
+
+        let first_transport = MockTransport::new(vec![device.clone()], profile.clone())
+            .with_read(WECHAT_PEDOMETER, pedometer_payload(10_000, 100, 200));
+        first_transport
+            .connect("01".to_string())
+            .await
+            .expect("connect");
+        let first = read_health_snapshot(&first_transport, &store, "GTR 3 Pro".to_string(), 1_000)
+            .await
+            .expect("first sync");
+
+        assert_eq!(first.snapshot.steps, 10_000);
+        assert_eq!(first.snapshot.distance_meters, Some(100));
+        assert_eq!(first.snapshot.calories, Some(200));
+        assert!(first.steps_delta.is_none());
+        assert_eq!(first.count, 1);
+
+        let second_transport = MockTransport::new(vec![device], profile)
+            .with_read(WECHAT_PEDOMETER, pedometer_payload(12_000, 120, 240));
+        second_transport
+            .connect("01".to_string())
+            .await
+            .expect("connect");
+        let second =
+            read_health_snapshot(&second_transport, &store, "GTR 3 Pro".to_string(), 2_000)
+                .await
+                .expect("second sync");
+
+        assert_eq!(second.steps_delta, Some(2_000));
+        assert_eq!(second.count, 2);
+
+        let history = std::fs::read_to_string(store.path()).expect("history");
+        assert!(history.contains("GTR 3 Pro"));
+        assert!(!history.contains("AA:BB:CC:DD:EE:01"));
+    }
+
+    #[test]
+    fn sync_health_requires_connection() {
+        let mut app = OpenBlaze::default();
+        drop(app.update(Message::SyncHealth));
+
+        assert!(!app.connected);
+        assert!(
+            app.log
+                .last()
+                .is_some_and(|entry| entry.contains("connect to a device first"))
+        );
+    }
+
+    #[test]
+    fn sync_health_finished_updates_display_and_log() {
+        let temp = TempDir::new("health-state");
+        let store = HealthStore::new(temp.join("health.jsonl"));
+        let mut app = OpenBlaze {
+            connected: true,
+            health_store: Some(store),
+            ..OpenBlaze::default()
+        };
+        let result = HealthSyncResult {
+            snapshot: HealthSnapshot::new(
+                2_000,
+                "GTR 3 Pro",
+                Pedometer {
+                    steps: 12_000,
+                    distance_meters: Some(120),
+                    calories: Some(240),
+                },
+            ),
+            steps_delta: Some(2_000),
+            count: 2,
+        };
+
+        drop(app.update(Message::SyncHealthFinished(Ok(result))));
+
+        assert_eq!(
+            app.health_latest.as_ref().map(|snapshot| snapshot.steps),
+            Some(12_000)
+        );
+        assert_eq!(app.health_snapshot_count, 2);
+        assert!(app.health_label().contains("12000 steps"));
+        assert!(app.health_label().contains("snapshots: 2"));
+        let last = app.log.last().expect("log entry");
+        assert!(last.contains("Health snapshot saved"));
+        assert!(last.contains("delta=+2000"));
+    }
+
+    #[test]
+    fn sync_health_failure_is_logged() {
+        let mut app = OpenBlaze::default();
+        drop(app.update(Message::SyncHealthFinished(Err("read failed".to_string()))));
+
+        assert!(
+            app.log
+                .last()
+                .is_some_and(|entry| entry.contains("Health sync failed: read failed"))
+        );
+    }
+
+    #[test]
+    fn health_label_reports_storage_errors() {
+        let app = OpenBlaze {
+            health_store: None,
+            health_store_error: Some("no data directory".to_string()),
+            ..OpenBlaze::default()
+        };
+
+        assert!(app.health_label().contains("storage unavailable"));
+        assert!(app.health_label().contains("no data directory"));
     }
 
     #[test]

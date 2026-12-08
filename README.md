@@ -28,6 +28,7 @@ The code is a Rust workspace with a hardware-independent core library, a command
 - Export results as JSON.
 - Frame FitCloudPro messages with a pure protocol layer covered by unit tests.
 - Monitor notifications live in the desktop application, acknowledge FitCloudPro data frames, ignore retransmitted events, and show watch events.
+- Sync the watch pedometer from the desktop application and keep a local health history.
 
 ## Requirements
 
@@ -161,6 +162,8 @@ Start the desktop application:
 cargo run -p openblaze-gui
 ```
 
+Connect to the watch and press `Sync Health` to read the pedometer, save a snapshot, and show the current steps, distance, calories, and saved snapshot count. The desktop application uses the same health history path as the CLI; set `OPENBLAZE_DATA_DIR` before starting it to override the default.
+
 ### First run
 
 1. Press `Scan` and wait for nearby BLE devices.
@@ -185,7 +188,7 @@ cargo run -p openblaze-gui
 - **--store**: sets the health history file for `sync-health`, `health-summary`, and `export-health`.
 - **OPENBLAZE_DATA_DIR**: sets the directory used for the default `health.jsonl` path.
 - **OPENBLAZE_LOG**: sets the log filter, for example `OPENBLAZE_LOG=debug`.
-- **Desktop application**: scans, connects, shows known GATT names and named media events, hides sensitive values, monitors decoded FitCloudPro frames, acknowledges data frames, suppresses retransmitted events, shows a Find Phone alert, and has an optional desktop-media control toggle.
+- **Desktop application**: scans, connects, shows known GATT names and named media events, hides sensitive values, monitors decoded FitCloudPro frames, acknowledges data frames, suppresses retransmitted events, syncs pedometer snapshots with `Sync Health`, shows a Find Phone alert, and has an optional desktop-media control toggle.
 
 ## Project structure
 
